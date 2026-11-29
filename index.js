@@ -29,6 +29,8 @@ import workPlanRoute from "./routes/workPlan.route.js";
 import registerRoute from "./routes/register.route.js";
 import budgetCeilingRoute from "./routes/budgetCeiling.route.js";
 import submissionsRoute from "./routes/submissions.route.js";
+import "./workflow/adapters/workPlan.js"; // connects the Work Plan to the central workflow engine
+import { definitions as workflowDefinitionsRoute, execution as workflowRoute } from "./routes/workflow.route.js";
 import { getCompliance } from "./controllers/compliance.controller.js";
 import { protectRoutes } from "./middleware/routesProtect.js";
 import { requirePage } from "./utils/pageAccess.js";
@@ -78,6 +80,8 @@ app.use("/api/work-plans", workPlanRoute);
 app.use("/api/registers", registerRoute);
 app.use("/api/budget-ceilings", budgetCeilingRoute);
 app.use("/api/submissions", submissionsRoute);
+app.use("/api/workflow", workflowRoute);
+app.use("/api/workflows", workflowDefinitionsRoute);
 app.get("/api/compliance", protectRoutes, requirePage("compliance"), getCompliance);
 
 //middleware

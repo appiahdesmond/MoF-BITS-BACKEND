@@ -26,6 +26,7 @@ const User = sequelize.define(
         "reviewer",
         "pcmed_reviewer",
         "pcmed_approver",
+        "pcmed_director",
         "minister",
         "deputy_minister",
         "chief_director",

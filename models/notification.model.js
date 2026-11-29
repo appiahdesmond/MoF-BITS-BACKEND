@@ -55,6 +55,9 @@ const Notification = sequelize.define(
         "pcmed_reviewed",
         "pcmed_approved",
         "pcmed_returned",
+        "workflow_task",
+        "workflow_returned",
+        "workflow_completed",
       ),
       allowNull: false,
     },
@@ -62,6 +65,13 @@ const Notification = sequelize.define(
     message: {
       type: DataTypes.STRING,
       allowNull: false,
+    },
+
+    // Idempotency: the same workflow event never notifies the same officer twice.
+    dedupe_key: {
+      type: DataTypes.STRING(191),
+      allowNull: true,
+      unique: true,
     },
 
     isRead: {

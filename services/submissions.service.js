@@ -17,8 +17,11 @@ import { permissionsForRole } from "../utils/permissions.js";
 import { accessForRole } from "../utils/pageAccess.js";
 import { workflowHistory } from "../utils/workflowLog.js";
 import { ROLE_NAME, actionRequired, buildStages, enteredAt, officerDirectory, responsibleFor, stageOf } from "../utils/submissionTrack.js";
+import { engineTracker } from "../workflow/tracker.js";
 
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
+const toCents = (v) => Math.round(Number(v || 0) * 100);
+const sumCents = (a) => a.reduce((x, y) => x + (Number(y) || 0), 0);
 const enc = encodeURIComponent;
 
 /* ---------- module workflow definitions ---------- */
@@ -66,12 +69,35 @@ const MODULES = {
     deferredLock: true,
     editPermission: "workPlan.edit",
     editable: new Set(["Draft", "Returned", "PendingReview"]),
+    // Lifecycles on a revised (engine) definition are tracked by workflow/tracker.js; this chain is the legacy route.
+    engine: true,
     stages: dadChain("workPlan", { deferredLock: true }),
     statusLabel: DAD_CHAIN_LABEL,
     versions: { model: WorkPlanVersion, fk: "work_plan_id", where: { status: "PendingReview" } },
     type: (r) => (r.stage === "Revised" ? "Revised Work Plan" : "Initial Work Plan"),
     link: (r) => `/dashboard/planning/work-plan?year=${r.year}&dad=${enc(r.organization)}`,
     openObservations: (r) => WorkPlanObservation.count({ where: { work_plan_id: r.id, resolved_at: null } }),
+    history: {
+      model: WorkPlanVersion,
+      fk: "work_plan_id",
+      formal: (v) => v.status === "PendingReview",
+      lock: (v) => v.status === "UnderReview",
+      total: (v) => toCents(v.total),
+      // Saved amendments while Pending Review are part of the current submission.
+      live: async (r) => {
+        const [row] = await sequelize.query(
+          "SELECT COALESCE(SUM(ci.amount), 0) AS total FROM work_plan_cost_items ci JOIN work_plan_quarter_activities q ON q.id = ci.quarter_activity_id JOIN work_plan_activities a ON a.id = q.activity_id JOIN work_plan_outputs o ON o.id = a.output_id WHERE o.work_plan_id = :id",
+          { replacements: { id: r.id }, type: QueryTypes.SELECT },
+        );
+        return toCents(row.total);
+      },
+      summary: (v) =>
+        (v.snapshot ?? []).map((o) => {
+          const activities = (o.activities ?? []).map((a) => ({ label: a.description, amountCents: sumCents((a.quarters ?? []).flatMap((q) => (q.items ?? []).map((i) => i.amountCents))) }));
+          return { label: o.output, amountCents: sumCents(activities.map((a) => a.amountCents)), children: activities };
+        }),
+      levels: ["Main Output", "Annual Activity"],
+    },
   },
   cashPlan: {
     module: "cashPlan",
@@ -91,6 +117,22 @@ const MODULES = {
     versions: { model: CashPlanVersion, fk: "cash_plan_id" },
     type: () => "Cash Plan",
     link: (r) => `/dashboard/budget/cash-plan?year=${r.year}&dad=${enc(r.organization)}`,
+    history: {
+      model: CashPlanVersion,
+      fk: "cash_plan_id",
+      formal: () => true,
+      lock: () => false,
+      total: (v) => sumCents((v.snapshot ?? []).flatMap((l) => Object.values(l.monthsCents ?? {}))),
+      summary: (v) => {
+        const groups = new Map();
+        for (const l of v.snapshot ?? []) {
+          const g = groups.get(l.economicClassification) ?? groups.set(l.economicClassification, []).get(l.economicClassification);
+          g.push({ label: [l.activityCode, l.activity].filter(Boolean).join(" · ") || "Unassigned activity", amountCents: sumCents(Object.values(l.monthsCents ?? {})) });
+        }
+        return [...groups].map(([label, children]) => ({ label, amountCents: sumCents(children.map((c) => c.amountCents)), children }));
+      },
+      levels: ["Economic classification", "Activity/Operation"],
+    },
   },
   budgetCeiling: {
     module: "budgetCeiling",
@@ -117,6 +159,15 @@ const MODULES = {
     versions: { model: CeilingDistributionVersion, fk: "distribution_id" },
     type: (r) => `Ceiling Distribution · version ${r.version}`,
     link: (r) => `/dashboard/planning/budget-ceilings?year=${r.year}`,
+    history: {
+      model: CeilingDistributionVersion,
+      fk: "distribution_id",
+      formal: () => true,
+      lock: () => false,
+      total: (v) => sumCents((v.snapshot?.allocations ?? []).flatMap((a) => Object.values(a.amounts ?? {}).map((c) => c ?? 0))),
+      summary: (v) => (v.snapshot?.allocations ?? []).map((a) => ({ label: a.organization, amountCents: sumCents(Object.values(a.amounts ?? {}).map((c) => c ?? 0)), children: [] })),
+      levels: ["DAD"],
+    },
   },
 };
 
@@ -126,7 +177,9 @@ const orgOf = (def, r) => (def.organization ? def.organization(r) : r.organizati
 const currentYear = () => new Date().getFullYear();
 const closedYear = (year) => year < currentYear();
 // PCMED's internal working remarks are not shown to DAD officers.
-const INTERNAL_FOR_DADS = new Set(["startVerification"]);
+// PCMED-internal steps: DAD officers see that they happened, not their remarks or findings.
+const INTERNAL_FOR_DADS = new Set(["startVerification", "assign", "reassign", "commence", "reviewPersonally", "submitFindings", "furtherReview", "personalReviewCompleted", "returnToUnitHead", "returnToDirector"]);
+const PCMED_PERMISSIONS = ["pcmed.review", "pcmed.approve", "pcmed.assign", "pcmed.decide", "pcmed.endorse", "pcmed.finalApprove"];
 
 /* ---------- access ---------- */
 
@@ -186,7 +239,8 @@ export async function listSubmissions(user) {
     const ids = records.map((r) => r.id);
     const [versions, events] = await Promise.all([versionCounts(def, ids), eventIndex(def.entityType, ids)]);
     for (const r of records) {
-      const responsible = responsibleFor(def, r, dir);
+      const eng = def.engine ? await engineTracker(user, def.module, r, dir) : null;
+      const responsible = eng?.responsible ?? responsibleFor(def, r, dir);
       rows.push({
         id: `${def.module}:${r.id}`,
         module: def.module,
@@ -200,12 +254,12 @@ export async function listSubmissions(user) {
         submittedAt: r.submitted_at,
         submittedBy: r.submitted_by,
         status: r.status,
-        statusLabel: def.statusLabel[r.status] ?? r.status,
-        category: category(def, r.status),
+        statusLabel: eng?.statusLabel ?? def.statusLabel[r.status] ?? r.status,
+        category: eng ? (eng.completed ? "completed" : r.status === "Returned" ? "returned" : "inProgress") : category(def, r.status),
         currentWith: { name: responsible.name, role: responsible.role, assigned: responsible.assigned, eligible: responsible.officers.length, completed: Boolean(responsible.completed) },
-        stageSince: statusSince(def, r, events.entered),
+        stageSince: eng ? eng.since : statusSince(def, r, events.entered),
         lastActivityAt: events.last.get(r.id) ?? r.updated_at,
-        actionRequired: actionRequired(def, r, user, ctx.perms),
+        actionRequired: eng ? eng.actionRequired : actionRequired(def, r, user, ctx.perms),
         closedYear: closedYear(r.year),
       });
     }
@@ -258,7 +312,7 @@ function primaryFor(def, r, { access, closed }) {
 }
 
 /** Everything the Track Submission view shows for one record. Read-only: never starts a review. */
-export async function trackSubmission(user, module, id) {
+async function authorisedRecord(user, module, id) {
   const def = MODULES[module];
   if (!def) throw fail("Unknown submission type", 404);
   const ctx = await context(user);
@@ -266,23 +320,33 @@ export async function trackSubmission(user, module, id) {
   const r = await def.model.findByPk(id);
   if (!r) throw fail("Submission not found", 404);
   if (!inUserScope(def, r, ctx)) throw fail("This submission belongs to a DAD outside your data scope", 403);
+  return { def, ctx, r };
+}
 
-  const [events, versions, dir, observations] = await Promise.all([workflowHistory(def.entityType, r.id), versionCounts(def, [r.id]), officerDirectory(), def.openObservations ? def.openObservations(r) : 0]);
-  const closed = closedYear(r.year);
-  const since = r.status === def.final ? null : (enteredAt(events, r.status) ?? statusSince(def, r, new Map()));
-  const responsible = responsibleFor(def, r, dir);
-  const mine = actionRequired(def, r, user, ctx.perms);
-  const access = !closed && def.editable.has(r.status) && (user.role === "admin" || ctx.perms[def.editPermission]) ? "Editable" : "Read-only";
-  const stage = stageOf(def, r.status);
-  const dadUser = !ctx.perms["pcmed.review"] && !ctx.perms["pcmed.approve"] && user.role !== "admin";
-
-  // Which formal submission (review round) each event belongs to.
+/** Audit events with the formal submission (version) each belongs to; PCMED's internal remarks hidden from DAD officers. */
+function historyRows(events, ctx, user) {
+  const dadUser = !PCMED_PERMISSIONS.some((p) => ctx.perms[p]) && user.role !== "admin";
   let round = 0;
-  const history = events.map((e) => {
+  return events.map((e) => {
     if (e.action === "submit") round += 1;
     const hidden = dadUser && INTERNAL_FOR_DADS.has(e.action);
     return { ...e, round: round || null, actorRoleName: ROLE_NAME[e.actorRole] ?? e.actorRole ?? null, comment: hidden ? null : e.comment, details: hidden ? null : e.details };
   });
+}
+
+export async function trackSubmission(user, module, id) {
+  const { def, ctx, r } = await authorisedRecord(user, module, id);
+
+  const [events, versions, dir, observations] = await Promise.all([workflowHistory(def.entityType, r.id), versionCounts(def, [r.id]), officerDirectory(), def.openObservations ? def.openObservations(r) : 0]);
+  const closed = closedYear(r.year);
+  const eng = def.engine ? await engineTracker(user, def.module, r, dir) : null;
+  const since = eng ? eng.since : r.status === def.final ? null : (enteredAt(events, r.status) ?? statusSince(def, r, new Map()));
+  const responsible = eng?.responsible ?? responsibleFor(def, r, dir);
+  const mine = eng ? eng.actionRequired : actionRequired(def, r, user, ctx.perms);
+  const access = !closed && def.editable.has(r.status) && (user.role === "admin" || ctx.perms[def.editPermission]) ? "Editable" : "Read-only";
+  const stage = eng ? { label: eng.stageName, statuses: { [r.status]: eng.stageName }, role: responsible.role } : stageOf(def, r.status);
+  const history = historyRows(events, ctx, user);
+  const round = history.filter((e) => e.action === "submit").length;
 
   return {
     module: def.module,
@@ -296,15 +360,18 @@ export async function trackSubmission(user, module, id) {
     version: versions.get(r.id) || 1,
     round: round || null,
     status: r.status,
-    statusLabel: def.statusLabel[r.status] ?? r.status,
-    completed: r.status === def.final,
+    statusLabel: eng?.statusLabel ?? def.statusLabel[r.status] ?? r.status,
+    completed: eng ? eng.completed : r.status === def.final,
     closedYear: closed,
+    workflow: eng ? { definition: eng.definition, stage: eng.stageName, submissionVersion: eng.submissionVersion, reviewMode: eng.reviewMode } : null,
     actionRequired: mine,
     receivedAt: r.submitted_at,
     receivedBy: r.submitted_by,
     receivedByRole: r.submitted_by_id ? dir.roleName(r.submitted_by_id) : null,
     access,
-    instruction: instructionFor(def, r, { access, mine, stage, responsible, observations, closed }),
+    instruction: eng?.completed
+      ? { title: "Submission approved", text: "The Chief Director approved this submission. The records are read-only. No further action is required." }
+      : instructionFor(def, r, { access, mine, stage, responsible, observations, closed }),
     primary: primaryFor(def, r, { access, closed }),
     link: def.link(r),
     tracksReviewStart: def.deferredLock,
@@ -315,7 +382,84 @@ export async function trackSubmission(user, module, id) {
     stageSince: since,
     responsible,
     openObservations: observations,
-    stages: buildStages(def, r, events, dir, since),
+    stages: eng?.stages ?? buildStages(def, r, events, dir, since),
     history,
   };
+}
+
+/* ---------- Version History ---------- */
+
+/**
+ * Formal submission versions (one per submit; amendments while Pending Review stay in their
+ * version), each with its original submitted amount, the current or final amount, amendment
+ * count and the snapshot locked when review commenced. Read-only.
+ */
+export async function versionHistory(user, module, id) {
+  const { def, ctx, r } = await authorisedRecord(user, module, id);
+  const h = def.history;
+  const [events, rows] = await Promise.all([workflowHistory(def.entityType, r.id), h.model.findAll({ where: { [h.fk]: r.id }, attributes: ["id", "status", "created_by", "created_at", ...(h.model === WorkPlanVersion ? ["total"] : ["snapshot"])], order: [["id", "ASC"]] })]);
+  const history = historyRows(events, ctx, user);
+  const submits = history.filter((e) => e.action === "submit");
+  const formal = rows.filter(h.formal);
+  const locks = rows.filter(h.lock);
+  const live = h.live && r.status === "PendingReview" ? await h.live(r) : null;
+  const versions = formal.map((v, i) => {
+    const n = i + 1;
+    const next = formal[i + 1];
+    const roundEvents = history.filter((e) => e.round === n);
+    const amendments = roundEvents.filter((e) => e.action === "amend");
+    // Snapshots are stored in order, so the lock of this version lies between it and the next.
+    const lock = locks.find((l) => l.id > v.id && (!next || l.id < next.id));
+    const latest = !next;
+    const transitions = roundEvents.filter((e) => e.to && e.from !== e.to);
+    const outcome = latest ? r.status : (transitions.at(-1)?.to ?? null);
+    const originalCents = h.total(v);
+    const lastAmend = amendments.at(-1);
+    // Current (still pending) or final amount: live costing while Pending Review, else the
+    // snapshot locked at review commencement, else the last recorded amendment, else unchanged.
+    const currentCents =
+      latest && live !== null ? live : lock ? h.total(lock) : lastAmend?.details?.totalAfter !== undefined ? Math.round(lastAmend.details.totalAfter * 100) : originalCents;
+    const submit = submits[i];
+    return {
+      id: v.id,
+      number: n,
+      latest,
+      type: def.type(r),
+      status: outcome,
+      statusLabel: outcome ? (def.statusLabel[outcome] ?? outcome) : null,
+      currentLabel: latest && r.status === "PendingReview" ? "Current amount" : "Final submitted amount",
+      originalCents,
+      currentCents,
+      netCents: currentCents - originalCents,
+      submittedBy: submit?.actor ?? v.created_by,
+      submittedByRole: submit?.actorRoleName ?? null,
+      submittedAt: submit?.at ?? v.created_at,
+      amendments: amendments.length,
+      lastAmendedAt: lastAmend?.at ?? null,
+      lockedAt: lock?.created_at ?? null,
+      lockedBy: lock?.created_by ?? null,
+      lockSnapshotId: lock?.id ?? null,
+    };
+  });
+  return {
+    module: def.module,
+    noun: def.noun,
+    type: def.type(r),
+    organization: orgOf(def, r),
+    year: r.year,
+    status: r.status,
+    statusLabel: def.statusLabel[r.status] ?? r.status,
+    levels: h.levels,
+    versions: versions.reverse(),
+    history,
+  };
+}
+
+/** One immutable snapshot (as submitted, or as locked at review commencement), summarised. */
+export async function versionSnapshot(user, module, id, versionId) {
+  const { def, r } = await authorisedRecord(user, module, id);
+  const h = def.history;
+  const v = await h.model.findOne({ where: { id: versionId, [h.fk]: r.id } });
+  if (!v) throw fail("Version not found", 404);
+  return { id: v.id, kind: h.lock(v) ? "locked" : "submitted", at: v.created_at, by: v.created_by, totalCents: h.total(v), levels: h.levels, rows: h.summary(v) };
 }

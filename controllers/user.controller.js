@@ -49,7 +49,7 @@ export const addUser = async (req, res, next) => {
       designation,
       // PCMED officers and executives work across all DADs by default (an administrator
       // can narrow it).
-      data_scope: ["pcmed_reviewer", "pcmed_approver", "minister", "deputy_minister", "chief_director"].includes(role)
+      data_scope: ["pcmed_reviewer", "pcmed_approver", "pcmed_director", "minister", "deputy_minister", "chief_director"].includes(role)
         ? "all"
         : "own",
     });

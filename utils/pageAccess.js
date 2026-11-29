@@ -16,6 +16,7 @@ export const ROLES = [
   "approver",
   "pcmed_reviewer",
   "pcmed_approver",
+  "pcmed_director",
   "minister",
   "deputy_minister",
   "chief_director",
@@ -48,18 +49,19 @@ const PAGE_KEYS = new Set(PAGES.map((p) => p.key));
 const isLocked = (role, page) => role === "admin" || PAGES.find((p) => p.key === page)?.locked;
 const lockedValue = (role, page) => (page === "console" ? role === "admin" : true);
 
-const PCMED_ROLES = new Set(["pcmed_reviewer", "pcmed_approver"]);
+const PCMED_ROLES = new Set(["pcmed_reviewer", "pcmed_approver", "pcmed_director"]);
 
 /** A role's page before any administrator change. */
 function defaultAccess(role, page) {
   // Each PCMED role works from its own workbench (reviewer: Review, approver: Approval).
-  if (page === "pcmedReview") return role === "pcmed_reviewer";
+  if (page === "pcmedReview") return role === "pcmed_reviewer" || role === "pcmed_director";
   if (page === "pcmedApproval") return role === "pcmed_approver";
   // Reporting Compliance: PCMED, and the Chief Director who monitors compliance.
   if (page === "compliance") return PCMED_ROLES.has(role) || role === "chief_director";
   // Cash Plan: prepared by DADs, reviewed by PCMED.
   if (page === "cashPlan") return DAD_ROLES.has(role) || PCMED_ROLES.has(role);
-  if (page === "workPlan") return DAD_ROLES.has(role) || PCMED_ROLES.has(role);
+  // Work Plan: prepared by DADs, reviewed by PCMED; the Chief Director gives final approval.
+  if (page === "workPlan") return DAD_ROLES.has(role) || PCMED_ROLES.has(role) || role === "chief_director";
   if (page === "budgetCeilings") return DAD_ROLES.has(role) || PCMED_ROLES.has(role) || EXECUTIVE_ROLES.has(role);
   // Dashboards, analysis, registers and reports.
   return DAD_ROLES.has(role) || EXECUTIVE_ROLES.has(role) || PCMED_ROLES.has(role);
@@ -69,6 +71,7 @@ function defaultAccess(role, page) {
 export const LANDING = {
   pcmed_reviewer: "pcmedReview",
   pcmed_approver: "pcmedApproval",
+  pcmed_director: "pcmedReview",
 };
 
 /** The landing page configured for a role (or its default), as a page key. */

@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { protectRoutes } from "../middleware/routesProtect.js";
-import { MODULE_KEYS, listSubmissions, trackSubmission } from "../services/submissions.service.js";
+import { MODULE_KEYS, listSubmissions, trackSubmission, versionHistory, versionSnapshot } from "../services/submissions.service.js";
 
 // My Submissions (read-only). Each module's page access, view permission and DAD scope are
 // checked in the service, for the register and for every tracker request (including direct ids).
@@ -23,6 +23,24 @@ router.get(
     const id = Number(req.params.id);
     if (!MODULE_KEYS.includes(req.params.module) || !Number.isInteger(id)) return res.status(404).json({ message: "Submission not found" });
     res.json(await trackSubmission(req.user, req.params.module, id));
+  }),
+);
+
+router.get(
+  "/:module/:id/versions",
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!MODULE_KEYS.includes(req.params.module) || !Number.isInteger(id)) return res.status(404).json({ message: "Submission not found" });
+    res.json(await versionHistory(req.user, req.params.module, id));
+  }),
+);
+router.get(
+  "/:module/:id/versions/:versionId",
+  wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const versionId = Number(req.params.versionId);
+    if (!MODULE_KEYS.includes(req.params.module) || !Number.isInteger(id) || !Number.isInteger(versionId)) return res.status(404).json({ message: "Version not found" });
+    res.json(await versionSnapshot(req.user, req.params.module, id, versionId));
   }),
 );
 

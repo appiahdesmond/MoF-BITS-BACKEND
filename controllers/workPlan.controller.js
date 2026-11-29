@@ -6,7 +6,7 @@ const wrap = (fn) => async (req, res, next) => {
     await fn(req, res);
   } catch (error) {
     if (error.statusCode && error.statusCode < 500)
-      return res.status(error.statusCode).json({ message: error.message, code: error.code, revision: error.revision, validation: error.validation });
+      return res.status(error.statusCode).json({ message: error.message, code: error.code, revision: error.revision, validation: error.validation, reasons: error.reasons });
     next(error);
   }
 };
@@ -20,8 +20,9 @@ export const removeOutput = wrap(async (req, res) => res.json(await svc.deleteOu
 export const putActivity = wrap(async (req, res) => res.json(await svc.saveActivity(req.user, id(req), req.body || {})));
 export const removeActivity = wrap(async (req, res) => res.json(await svc.deleteActivity(req.user, id(req), id(req, "activityId"), req.body || {})));
 export const patchCostItem = wrap(async (req, res) => res.json(await svc.patchCostItem(req.user, id(req), id(req, "itemId"), req.body || {})));
-export const postStep = (action) => wrap(async (req, res) => res.json(await svc.advancePlan(req.user, id(req), action, req.body || {})));
-export const postReturn = wrap(async (req, res) => res.json(await svc.returnPlan(req.user, id(req), req.body || {})));
+const withKey = (req) => ({ ...(req.body || {}), requestKey: req.get("Idempotency-Key") || undefined });
+export const postStep = (action) => wrap(async (req, res) => res.json(await svc.advancePlan(req.user, id(req), action, withKey(req))));
+export const postReturn = wrap(async (req, res) => res.json(await svc.returnPlan(req.user, id(req), withKey(req))));
 export const getAwaitingPcmed = wrap(async (req, res) => res.json({ data: await svc.awaitingPcmed(req.user) }));
 export const postDecision = wrap(async (req, res) => res.json(await svc.decideRecord(req.user, id(req), req.body || {})));
 export const postRestore = wrap(async (req, res) => res.json(await svc.restoreRecord(req.user, id(req), req.body || {})));

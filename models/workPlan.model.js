@@ -4,7 +4,26 @@ import sequelize from "../config/database.js";
 
 const stamps = { timestamps: true, underscored: true, createdAt: "created_at", updatedAt: "updated_at" };
 const who = { created_by: DataTypes.STRING, updated_by: DataTypes.STRING };
-export const WORK_PLAN_STATUSES = ["Draft", "PendingReview", "UnderReview", "PendingApproval", "SubmittedToPCMED", "UnderVerification", "Returned", "Verified"];
+// Legacy route statuses, then the revised PCMED route (migration 20261130120000-workflow-engine.js).
+export const WORK_PLAN_STATUSES = [
+  "Draft",
+  "PendingReview",
+  "UnderReview",
+  "PendingApproval",
+  "SubmittedToPCMED",
+  "UnderVerification",
+  "Returned",
+  "Verified",
+  "ReceivedByPCMED",
+  "ResubmittedToPCMED",
+  "PCMEDPendingReview",
+  "PCMEDUnderReview",
+  "PendingUnitHeadDecision",
+  "ReturnedForFurtherReview",
+  "PendingDirectorReview",
+  "PendingFinalApproval",
+  "Approved",
+];
 
 /** Chart of Accounts: natural accounts (System Management › Financial Configuration). */
 export const NaturalAccount = sequelize.define(

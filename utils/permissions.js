@@ -25,7 +25,17 @@ export const PERMISSIONS = [
   // PCMED steps after DAD approval (kept separate from the DAD permissions).
   { key: "pcmed.review", label: "PCMED review (recommend for approval)", action: "review records for PCMED" },
   { key: "pcmed.return", label: "PCMED return", action: "return records as PCMED" },
-  { key: "pcmed.approve", label: "PCMED final approval", action: "give final approval" },
+  { key: "pcmed.approve", label: "PCMED final approval (legacy verification)", action: "give final approval" },
+  // Revised PCMED review and approval (central workflow engine).
+  { key: "pcmed.assign", label: "Receive PCMED submissions, review personally and assign Review Officers (Unit Head)", action: "receive and assign PCMED submissions" },
+  { key: "pcmed.decide", label: "Decide on review findings and approve PCMED review outcomes (Unit Head)", action: "decide on review findings" },
+  { key: "pcmed.endorse", label: "Endorse reviewed submissions for final approval (Director, PCMED)", action: "endorse submissions" },
+  { key: "pcmed.finalApprove", label: "Give final approval to PCMED-reviewed submissions (Chief Director)", action: "give final approval" },
+  // Workflow Management (System Management › Access & Governance).
+  { key: "workflow.view", label: "View workflow definitions", action: "view workflow definitions" },
+  { key: "workflow.configure", label: "Configure workflow definitions (drafts, validation, testing)", action: "configure workflows" },
+  { key: "workflow.authorise", label: "Authorise workflow definitions", action: "authorise workflows" },
+  { key: "workflow.publish", label: "Publish authorised workflow definitions", action: "publish workflows" },
   // Annual Cash Plan (prepared by the DAD and submitted as one plan).
   { key: "cashPlan.edit", label: "Prepare the annual cash plan", action: "change the cash plan" },
   { key: "cashPlan.submit", label: "Submit the annual cash plan for review", action: "submit the cash plan" },
@@ -53,13 +63,15 @@ const DEFAULTS = {
   data_entry: ["records.create", "records.edit", "records.exportApproved", "records.viewUnapproved", "cashPlan.edit", "cashPlan.submit", "cashPlan.reports", "workPlan.edit", "workPlan.submit"],
   reviewer: ["records.review", "records.return", "records.exportApproved", "records.exportAll", "records.viewUnapproved", "cashPlan.reports", "cashPlan.review", "cashPlan.return", "workPlan.review", "workPlan.return"],
   approver: ["records.approve", "records.return", "records.exportApproved", "records.exportAll", "records.viewUnapproved", "cashPlan.approve", "cashPlan.return", "cashPlan.reports", "workPlan.approve", "workPlan.return"],
+  // PCMED Review Officer (pcmed_reviewer) and PCMED Unit Head (pcmed_approver).
   pcmed_reviewer: ["pcmed.review", "pcmed.return", "records.viewUnapproved", "cashPlan.reports", "budget.mapActivities", "ceilings.view", "ceilings.prepare"],
-  pcmed_approver: ["pcmed.approve", "pcmed.return", "records.viewUnapproved", "cashPlan.reports", "budget.mapActivities", "ceilings.view", "ceilings.recommend"],
+  pcmed_approver: ["pcmed.approve", "pcmed.return", "pcmed.assign", "pcmed.decide", "records.viewUnapproved", "cashPlan.reports", "budget.mapActivities", "ceilings.view", "ceilings.recommend", "workflow.view"],
+  pcmed_director: ["pcmed.endorse", "records.viewUnapproved", "records.exportApproved", "records.exportAll", "cashPlan.reports", "ceilings.view", "workflow.view", "workflow.authorise"],
   // Executives: read-only oversight of PCMED-approved data. The Chief Director also
   // monitors submission progress, so sees records still in the workflow.
   minister: ["records.exportApproved", "ceilings.view"],
   deputy_minister: ["records.exportApproved", "ceilings.view", "ceilings.approve"],
-  chief_director: ["records.exportApproved", "records.exportAll", "records.viewUnapproved", "ceilings.view", "ceilings.endorse"],
+  chief_director: ["records.exportApproved", "records.exportAll", "records.viewUnapproved", "ceilings.view", "ceilings.endorse", "pcmed.finalApprove", "workflow.view", "workflow.authorise"],
 };
 
 const KEYS = new Set(PERMISSIONS.map((p) => p.key));

@@ -19,7 +19,7 @@ import {
 } from "../models/workPlan.model.js";
 import { compareTrees } from "../utils/workPlanCompare.js";
 import { COSTING_METHODS, FUNDING_SOURCES, itemCents, validateTree } from "../utils/workPlanCalc.js";
-import { notifyPcmedStep } from "../utils/notify.js";
+import { perform as performWorkflow } from "../workflow/engine.js";
 import { dadScope, inScope, seesAllDads } from "../utils/dataScope.js";
 import { logWorkflowEvent, workflowHistory } from "../utils/workflowLog.js";
 import { permissionsForRole } from "../utils/permissions.js";
@@ -30,6 +30,8 @@ import { CEILING_KEYS, KEY_LABEL, ceilingKey, centsRow } from "../utils/ceilingK
 // DAD Reviewer opens them (deferred locking). Opening the submission locks it (Under Review).
 const EDITABLE = new Set(["Draft", "Returned", "PendingReview"]);
 const WORKING = new Set(["Draft", "Returned"]); // a working copy not yet submitted
+// With PCMED (legacy verification route and the revised review route).
+const PCMED_STATUSES = ["SubmittedToPCMED", "UnderVerification", "ReceivedByPCMED", "ResubmittedToPCMED", "PCMEDPendingReview", "PCMEDUnderReview", "PendingUnitHeadDecision", "ReturnedForFurtherReview", "PendingDirectorReview", "PendingFinalApproval"];
 const MAX_CENTS = 1e15;
 const fail = (message, statusCode = 400, extra = {}) => Object.assign(new Error(message), { statusCode, ...extra });
 const toCents = (v) => Math.round(Number(v || 0) * 100);
@@ -38,7 +40,7 @@ const text = (v, max) => {
   if (s.length > max) throw fail(`Text is limited to ${max} characters`);
   return s;
 };
-const STATUS_LABEL = {
+export const STATUS_LABEL = {
   Draft: "Draft",
   PendingReview: "Pending Review",
   UnderReview: "Under Review",
@@ -47,6 +49,16 @@ const STATUS_LABEL = {
   UnderVerification: "Under Verification",
   Returned: "Returned for Revision",
   Verified: "Verified",
+  // Revised PCMED workflow (spec §19).
+  ReceivedByPCMED: "Received by PCMED",
+  ResubmittedToPCMED: "Resubmitted to PCMED",
+  PCMEDPendingReview: "Pending Review",
+  PCMEDUnderReview: "Under Review",
+  PendingUnitHeadDecision: "Pending Unit Head Decision",
+  ReturnedForFurtherReview: "Returned for Further Review",
+  PendingDirectorReview: "Pending Director Review",
+  PendingFinalApproval: "Pending Final Approval",
+  Approved: "Approved",
 };
 
 const validYear = (row, year) => (!row.valid_from_year || row.valid_from_year <= year) && (!row.valid_to_year || row.valid_to_year >= year);
@@ -109,7 +121,7 @@ const planDto = (p) => ({
   updatedAt: p.updated_at,
 });
 
-async function loadTree(planId, transaction) {
+export async function loadTree(planId, transaction) {
   const outputs = await WorkPlanOutput.findAll({
     where: { work_plan_id: planId },
     include: [
@@ -241,7 +253,7 @@ async function revisionState(plan, outputs, accounts, transaction) {
   return { baseline, compare, decisions: [...decisions.entries()].map(([k, v]) => ({ key: k, ...v })), errors, warnings };
 }
 
-async function describe(plan, transaction) {
+export async function describe(plan, transaction) {
   const outputs = await loadTree(plan.id, transaction);
   const regs = await registers(plan.year);
   const validation = validateTree({ outputs, ...regs });
@@ -282,7 +294,7 @@ export async function getPlan(user, { year, organization: requested }) {
   return { ...(await describe(plan)), organization, years: [...new Set([...years, y])].sort((a, b) => b - a) };
 }
 
-async function loadPlanForUser(user, id, transaction) {
+export async function loadPlanForUser(user, id, transaction) {
   const plan = await WorkPlan.findByPk(id, { transaction, lock: transaction ? transaction.LOCK.UPDATE : undefined });
   if (!plan) throw fail("Work plan not found", 404);
   await assertScope(user, plan.organization);
@@ -560,112 +572,26 @@ export async function patchCostItem(user, id, itemId, body) {
   });
 }
 
-/* ---------- workflow (same steps and rules as the Cash Plan) ---------- */
-
-const STEPS = {
-  submit: { from: ["Draft", "Returned"], to: "PendingReview", permission: "workPlan.submit", label: "submitted for review" },
-  recommend: { from: ["UnderReview"], to: "PendingApproval", permission: "workPlan.review", label: "recommended for approval" },
-  approve: { from: ["PendingApproval"], to: "SubmittedToPCMED", permission: "workPlan.approve", label: "approved and submitted to PCMED" },
-  startVerification: { from: ["SubmittedToPCMED"], to: "UnderVerification", permission: "pcmed.review", label: "taken for verification" },
-  verify: { from: ["UnderVerification"], to: "Verified", permission: "pcmed.approve", label: "verified" },
-};
-const RETURN_PERMISSION = { PendingReview: "workPlan.return", UnderReview: "workPlan.return", PendingApproval: "workPlan.return", SubmittedToPCMED: "pcmed.return", UnderVerification: "pcmed.return" };
-const STAGE_ACTOR = { PendingReview: "workPlan.review", UnderReview: "workPlan.review", PendingApproval: "workPlan.approve", SubmittedToPCMED: "pcmed.review", UnderVerification: "pcmed.approve" };
+/* ---------- workflow (Central Workflow Engine; see workflow/definitions/workPlan.js) ---------- */
 
 async function assertPermission(user, permission) {
   if (!(await permissionsForRole(user.role))[permission]) throw fail("Your role cannot take this step", 403);
 }
-async function notifyNext(plan, user, permission, message, event) {
-  try {
-    await notifyPcmedStep({ record: plan, actorId: user.id, entityType: "workPlan", event, message, permission });
-  } catch (error) {
-    console.error("Work plan notification failed:", error);
-  }
-}
-const total = (outputs) => outputs.reduce((s, o) => s + o.activities.reduce((s2, a) => s2 + a.quarters.reduce((s3, q) => s3 + q.items.reduce((s4, i) => s4 + i.amountCents, 0), 0), 0), 0);
 
-export async function advancePlan(user, id, action, { comment, revision }) {
-  const step = STEPS[action];
-  if (!step) throw fail("Unknown action");
-  await assertPermission(user, step.permission);
-  return sequelize.transaction(async (transaction) => {
-    const plan = await loadPlanForUser(user, id, transaction);
-    const from = plan.status;
-    if (!step.from.includes(from)) throw fail(`This work plan is ${STATUS_LABEL[from].toLowerCase()}; it cannot be ${step.label} now`, 409);
-    // The submission is checked against exactly what the officer saw.
-    if (action === "submit" && revision !== undefined && Number(revision) !== plan.revision)
-      throw fail("This work plan changed since you opened it. Reload and check it before submitting.", 409, { code: "stale", revision: plan.revision });
-    if (action === "recommend" && plan.submitted_by_id === user.id) throw fail("You submitted this work plan, so another officer must review it", 403);
-    if (action === "approve" && [plan.submitted_by_id, plan.recommended_by_id].includes(user.id)) throw fail("You submitted or recommended this work plan, so another officer must approve it", 403);
-    if (action === "verify" && plan.reviewed_by_id === user.id) throw fail("You took this work plan for verification, so another PCMED officer must verify it", 403);
-
-    const state = await describe(plan, transaction);
-    // A Revised Work Plan over its ceiling cannot move forward at any step.
-    if (state.ceiling?.errors.length) throw fail("The work plan exceeds the approved ceiling", 400, { validation: state.validation });
-    if (["submit", "recommend", "approve"].includes(action) && state.validation.errors.length)
-      throw fail(`The work plan has ${state.validation.errors.length} issue${state.validation.errors.length === 1 ? "" : "s"} to resolve first`, 400, { validation: state.validation });
-
-    const note = String(comment ?? "").trim() || null;
-    const now = new Date();
-    const changes = { status: step.to, revision: plan.revision + 1 };
-    if (action === "submit")
-      Object.assign(changes, {
-        submission_remarks: note,
-        submitted_by: user.name,
-        submitted_by_id: user.id,
-        submitted_at: now,
-        return_reason: null,
-        returned_stage: null,
-        recommended_by: null,
-        recommended_by_id: null,
-        recommended_at: null,
-        dad_approved_by: null,
-        dad_approved_by_id: null,
-        dad_approved_at: null,
-        reviewed_by: null,
-        reviewed_by_id: null,
-        review_started_at: null,
-        dad_review_started_at: null,
-        dad_review_started_by: null,
-        dad_review_started_by_id: null,
-      });
-    if (action === "recommend") Object.assign(changes, { recommended_by: user.name, recommended_by_id: user.id, recommended_at: now, recommendation_comment: note });
-    if (action === "approve") Object.assign(changes, { dad_approved_by: user.name, dad_approved_by_id: user.id, dad_approved_at: now });
-    if (action === "startVerification") Object.assign(changes, { reviewed_by: user.name, reviewed_by_id: user.id, review_started_at: now });
-    if (action === "verify") Object.assign(changes, { approved_by: user.name, approved_by_id: user.id, approved_at: now, approval_comment: note });
-    await plan.update(changes, { transaction });
-    if (action === "submit") await WorkPlanObservation.update({ resolved_at: now }, { where: { work_plan_id: plan.id, resolved_at: null }, transaction });
-    if (action === "submit")
-      await WorkPlanVersion.create(
-        { work_plan_id: plan.id, revision: plan.revision, status: plan.status, total: (total(state.outputs) / 100).toFixed(2), snapshot: state.outputs, created_by: user.name, created_by_id: user.id },
-        { transaction },
-      );
-    return { plan, from, note, state };
-  }).then(async ({ plan, from, note }) => {
-    await logWorkflowEvent({ entityType: "workPlan", record: plan, action, from, to: plan.status, comment: note, user });
-    const where = `${plan.organization} FY ${plan.year}`;
-    if (action === "submit") await notifyNext(plan, user, "workPlan.review", `${user.name} submitted the ${where} work plan for review`, from === "Returned" ? "resubmitted" : "created");
-    if (action === "recommend") await notifyNext(plan, user, "workPlan.approve", `${user.name} recommended the ${where} work plan for approval`, "reviewed");
-    if (action === "approve") await notifyNext(plan, user, "pcmed.review", `${user.name} approved the ${where} work plan and submitted it to PCMED`, "sent_to_pcmed");
-    if (action === "startVerification") await notifyNext(plan, user, "pcmed.approve", `${user.name} took the ${where} work plan for verification`, "pcmed_reviewed");
-    if (action === "verify") await notifyNext(plan, user, "workPlan.submit", `PCMED verified the ${where} work plan`, "pcmed_approved");
-    return describe(plan);
-  });
+/**
+ * Take a workflow action on a work plan (submit, recommend, approve, startVerification, verify,
+ * and the PCMED actions of the revised route). Routes, permissions, segregation of duties,
+ * locking, audit and notifications are the engine's; the plan's state is returned.
+ */
+export async function advancePlan(user, id, action, { comment, revision, input, requestKey, submissionVersion } = {}) {
+  const { record } = await performWorkflow(user, "workPlan", id, action, { reason: comment, revision, input, requestKey, submissionVersion });
+  return describe(record);
 }
 
-export async function returnPlan(user, id, { comment }) {
-  const plan = await loadPlanForUser(user, id);
-  const from = plan.status;
-  const permission = RETURN_PERMISSION[from];
-  if (!permission) throw fail(`A work plan that is ${STATUS_LABEL[from].toLowerCase()} cannot be returned`, 409);
-  await assertPermission(user, permission);
-  await assertPermission(user, STAGE_ACTOR[from]);
-  const note = String(comment ?? "").trim();
-  if (!note) throw fail("Give the reason for returning the work plan");
-  await plan.update({ status: "Returned", return_reason: note, returned_by: user.name, returned_at: new Date(), returned_stage: from, revision: plan.revision + 1 });
-  await logWorkflowEvent({ entityType: "workPlan", record: plan, action: "return", from, to: "Returned", comment: note, user, details: { unlocked: true, revision: plan.revision } });
-  await notifyNext(plan, user, "workPlan.submit", `${user.name} returned the ${plan.organization} FY ${plan.year} work plan for correction: ${note}`, from.startsWith("Pending") ? "returned" : "pcmed_returned");
-  return describe(plan);
+export async function returnPlan(user, id, { comment, requestKey }) {
+  if (!String(comment ?? "").trim()) throw fail("Give the reason for returning the work plan");
+  const { record } = await performWorkflow(user, "workPlan", id, "return", { reason: comment, requestKey });
+  return describe(record);
 }
 
 /** Work Plans (Initial or Revised) waiting for PCMED, within the user's data scope. */
@@ -673,7 +599,7 @@ export async function awaitingPcmed(user) {
   const perms = await permissionsForRole(user.role);
   if (!perms["pcmed.review"] && !perms["pcmed.approve"]) return [];
   const scope = await dadScope(user);
-  const rows = await WorkPlan.findAll({ where: { status: ["SubmittedToPCMED", "UnderVerification"] }, order: [["updated_at", "ASC"]] });
+  const rows = await WorkPlan.findAll({ where: { status: PCMED_STATUSES }, order: [["updated_at", "ASC"]] });
   return rows.filter((p) => inScope(scope, p.organization)).map(planDto);
 }
 
@@ -882,13 +808,21 @@ export async function compareVersions(user, id, { base = "initial", target = "cu
   return { baseLabel: b.label, targetLabel: t.label, ...result };
 }
 
-const REVIEW_STAGE = { UnderReview: "workPlan.review", PendingApproval: "workPlan.approve", SubmittedToPCMED: "pcmed.review", UnderVerification: "pcmed.approve" };
+// Who may record observations at each status (any one of the permissions).
+const REVIEW_STAGE = {
+  UnderReview: ["workPlan.review"],
+  PendingApproval: ["workPlan.approve"],
+  SubmittedToPCMED: ["pcmed.review"],
+  UnderVerification: ["pcmed.approve"],
+  PCMEDUnderReview: ["pcmed.review", "pcmed.decide"], // Review Officer, or the Unit Head reviewing personally
+  PendingUnitHeadDecision: ["pcmed.decide"],
+};
 
 /** A reviewer's observation on the plan or one of its records (reviewers never change the figures). */
 export async function addObservation(user, id, { recordType = "plan", recordId, recordLabel, text: body }) {
   const plan = await loadPlanForUser(user, id);
-  const permission = REVIEW_STAGE[plan.status];
-  if (!permission || !(await permissionsForRole(user.role))[permission]) throw fail("Observations are made by the officer reviewing the current stage", 403);
+  const perms = await permissionsForRole(user.role);
+  if (!(REVIEW_STAGE[plan.status] ?? []).some((p) => perms[p])) throw fail("Observations are made by the officer reviewing the current stage", 403);
   const note = text(body, 2000);
   if (!note) throw fail("Write the observation");
   if (recordType !== "plan") await inPlan(plan, recordType, recordId);
@@ -941,25 +875,12 @@ export async function planForExport(user, id) {
  */
 export async function startReview(user, id) {
   await assertPermission(user, "workPlan.review");
-  const result = await sequelize.transaction(async (transaction) => {
-    const plan = await loadPlanForUser(user, id, transaction);
-    if (plan.status === "UnderReview") return { plan, started: false };
-    if (plan.status !== "PendingReview") throw fail(`This work plan is ${STATUS_LABEL[plan.status].toLowerCase()}; there is no submission waiting for review`, 409);
-    if (plan.submitted_by_id === user.id) throw fail("You submitted this work plan, so another officer must review it", 403);
-    const now = new Date();
-    await plan.update({ status: "UnderReview", dad_review_started_at: now, dad_review_started_by: user.name, dad_review_started_by_id: user.id, revision: plan.revision + 1 }, { transaction });
-    const state = await describe(plan, transaction);
-    const total = state.outputs.reduce((s, o) => s + o.activities.reduce((s2, a) => s2 + a.quarters.reduce((s3, q) => s3 + q.items.reduce((s4, i) => s4 + i.amountCents, 0), 0), 0), 0);
-    const version = await WorkPlanVersion.create(
-      { work_plan_id: plan.id, revision: plan.revision, status: "UnderReview", total: (total / 100).toFixed(2), snapshot: state.outputs, created_by: user.name, created_by_id: user.id },
-      { transaction },
-    );
-    await logWorkflowEvent({ entityType: "workPlan", record: plan, action: "startReview", from: "PendingReview", to: "UnderReview", comment: "Review commenced; records locked", user, details: { locked: true, snapshotVersionId: version.id, revision: plan.revision, total: total / 100 }, transaction });
-    return { plan, started: true };
-  });
-  if (result.started)
-    await notifyNext(result.plan, user, "workPlan.submit", `${user.name} started reviewing the ${result.plan.organization} FY ${result.plan.year} work plan; editing is now locked`, "viewed");
-  return describe(result.plan);
+  const plan = await loadPlanForUser(user, id);
+  // Idempotent: reopening a submission already under review changes nothing.
+  if (plan.status === "UnderReview") return describe(plan);
+  if (plan.status !== "PendingReview") throw fail(`This work plan is ${STATUS_LABEL[plan.status].toLowerCase()}; there is no submission waiting for review`, 409);
+  const { record } = await performWorkflow(user, "workPlan", id, "startReview", {});
+  return describe(record);
 }
 
 // The submission tracker (Track Submission, My Submissions) lives in submissions.service.js.
