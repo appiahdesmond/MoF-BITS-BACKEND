@@ -179,6 +179,8 @@ const closedYear = (year) => year < currentYear();
 // PCMED's internal working remarks are not shown to DAD officers.
 // PCMED-internal steps: DAD officers see that they happened, not their remarks or findings.
 const INTERNAL_FOR_DADS = new Set(["startVerification", "assign", "reassign", "commence", "reviewPersonally", "submitFindings", "furtherReview", "personalReviewCompleted", "returnToUnitHead", "returnToDirector"]);
+// PCMED observation steps DAD officers do not see at all (drafts, proposals and internal decisions).
+const HIDDEN_FOR_DADS = new Set(["observationRaised", "observationAmended", "observationAuthorised", "observationRejected"]);
 const PCMED_PERMISSIONS = ["pcmed.review", "pcmed.approve", "pcmed.assign", "pcmed.decide", "pcmed.endorse", "pcmed.finalApprove"];
 
 /* ---------- access ---------- */
@@ -327,7 +329,7 @@ async function authorisedRecord(user, module, id) {
 function historyRows(events, ctx, user) {
   const dadUser = !PCMED_PERMISSIONS.some((p) => ctx.perms[p]) && user.role !== "admin";
   let round = 0;
-  return events.map((e) => {
+  return events.filter((e) => !(dadUser && (HIDDEN_FOR_DADS.has(e.action) || (e.action === "observationWithdrawn" && !e.details?.communicated)))).map((e) => {
     if (e.action === "submit") round += 1;
     const hidden = dadUser && INTERNAL_FOR_DADS.has(e.action);
     return { ...e, round: round || null, actorRoleName: ROLE_NAME[e.actorRole] ?? e.actorRole ?? null, comment: hidden ? null : e.comment, details: hidden ? null : e.details };

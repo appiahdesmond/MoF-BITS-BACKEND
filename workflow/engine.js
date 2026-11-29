@@ -19,6 +19,7 @@ import { ReviewFinding, WorkflowDefinition, WorkflowDefinitionVersion, WorkflowI
 import { permissionsForRole } from "../utils/permissions.js";
 import { dadScope, inScope } from "../utils/dataScope.js";
 import { ROLE_NAME, officerDirectory } from "../utils/submissionTrack.js";
+import { beginAssessment, communicate, openCorrectionCount, pendingAuthorisationCount, proposeDrafts, returnProposals, unansweredCount } from "./observations.js";
 import { REASON_KINDS, actionsFrom, applyActors, blockers, describeCondition, route, stageForStatus, stageOf } from "./core.js";
 
 const fail = (message, statusCode = 400, extra = {}) => Object.assign(new Error(message), { statusCode, ...extra });
@@ -74,12 +75,15 @@ async function factsFor(adapter, record, instance, transaction, input = {}) {
   const base = await adapter.facts(record, transaction);
   const latest = instance ? await ReviewFinding.findOne({ where: { instance_id: instance.id, decision: null }, order: [["id", "DESC"]], transaction }) : null;
   const returnedByPcmed = instance ? (await WorkflowEvent.count({ where: { instance_id: instance.id, details: { returnedBy: "PCMED" } }, transaction })) > 0 : false;
+  const structured = instance ? await openCorrectionCount(instance.id, transaction) : 0;
   return {
     returnedByPcmed,
     reviewMode: instance?.review_mode ?? null,
     submissionVersion: instance?.submission_version ?? 0,
     recommendation: input.recommendation ?? latest?.recommendation ?? null,
     ...base,
+    // Unresolved observations: the module's own (legacy and DAD-internal) plus structured PCMED observations.
+    openCorrectionObservations: (base.openCorrectionObservations ?? 0) + structured,
   };
 }
 
@@ -216,10 +220,17 @@ export async function perform(user, module, recordId, action, opts = {}) {
       }
       ctx.instance = instance;
       if (t.kind !== "return" && adapter.guardForward) await adapter.guardForward(ctx);
+      // Correction Required observations communicated to the DAD need a response before resubmission.
+      if (t.actorRef === "submitter" && (await unansweredCount(instance.id, transaction)))
+        throw fail("Respond to every Correction Required observation before resubmitting", 400, { code: "observationsUnanswered" });
 
       // Record effects (adapter), then engine effects (tasks, assignment, findings).
       for (const e of asList(t.effects)) if (!ENGINE_EFFECTS.includes(e)) await adapter.effect(e, ctx);
       const assignee = await engineEffects(ctx, task, facts);
+      // Observations follow the route: communicated on a formal return to the DAD; responses
+      // assessed once PCMED review of the resubmission commences.
+      if (t.kind === "return" && stage.lane !== "DAD" && toStage.lane === "DAD") ctx.details.observationsCommunicated = await communicate(instance, user, now, transaction);
+      if (t.kind === "commence" && toStage.lane === "PCMED") await beginAssessment(instance.id, transaction);
 
       // State change: record status + revision, instance stage, actors, review mode.
       await adapter.applyStatus(ctx, toStage.status);
@@ -338,6 +349,7 @@ async function engineEffects(ctx, task, facts) {
     if (input.checklist && (typeof input.checklist !== "object" || Array.isArray(input.checklist))) throw fail("Invalid review checklist", 400);
     const unchecked = Object.entries(input.checklist ?? {}).filter(([, v]) => v !== true);
     if (input.recommendation === "RecommendApproval" && unchecked.length) throw fail("Complete every review check before recommending approval", 400, { code: "checklist" });
+    ctx.details.observationsProposed = await proposeDrafts(instance.id, user.id, transaction);
     const f = await ReviewFinding.create(
       { instance_id: instance.id, task_id: task.id, submission_version: instance.submission_version, officer_id: user.id, officer: user.name, recommendation: input.recommendation, summary, checklist: input.checklist ?? null, remarks: String(input.remarks ?? "").trim() || null },
       { transaction },
@@ -348,6 +360,9 @@ async function engineEffects(ctx, task, facts) {
   if (fx.has("decideFindings")) {
     const f = await ReviewFinding.findOne({ where: { instance_id: instance.id, decision: null }, order: [["id", "DESC"]], transaction });
     if (!f) throw fail("There are no review findings awaiting a decision", 409);
+    const pending = await pendingAuthorisationCount(instance.id, transaction);
+    if (pending && t.action !== "furtherReview") throw fail(`Decide on the ${pending} proposed observation${pending === 1 ? "" : "s"} (authorise, amend or reject) first`, 409, { code: "observationsPending" });
+    if (t.action === "furtherReview") await returnProposals(instance.id, transaction);
     const agrees = (t.action === "approveForward" && f.recommendation === "RecommendApproval") || (t.action === "approveReturn" && f.recommendation === "ReturnForCorrection");
     const override = String(input.overrideReason ?? "").trim();
     if (["approveForward", "approveReturn"].includes(t.action) && !agrees && !override) throw fail("Give the reason for departing from the Review Officer's recommendation", 400, { code: "override" });

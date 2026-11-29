@@ -3,9 +3,10 @@
 // Means of Verification | Annual Activities | Quarterly Activities Q1–Q4 | Budget by funding
 // source and Total. Objective, output and means of verification span their activity rows.
 import ExcelJS from "exceljs";
+import { finalBasis, isFinal } from "../utils/workPlanStatus.js";
 import PDFDocument from "pdfkit";
 
-const STATUS = { Draft: "Draft", PendingReview: "Pending Review", PendingApproval: "Pending Approval", SubmittedToPCMED: "Submitted to PCMED", UnderVerification: "Under Verification", Returned: "Returned for Revision", Verified: "Verified" };
+const STATUS = { Draft: "Draft", PendingReview: "Pending Review", UnderReview: "Under Review", PendingApproval: "Pending Approval", SubmittedToPCMED: "Submitted to PCMED", UnderVerification: "Under Verification", Returned: "Returned for Revision", Verified: "Verified", ReceivedByPCMED: "Received by PCMED", ResubmittedToPCMED: "Resubmitted to PCMED", PCMEDPendingReview: "Pending PCMED Review", PCMEDUnderReview: "Under PCMED Review", PendingUnitHeadDecision: "Pending Unit Head Decision", ReturnedForFurtherReview: "Returned for Further Review", PendingDirectorReview: "Pending Director Review", PendingFinalApproval: "Pending Final Approval", Approved: "Approved" };
 const money = (c) => (c ? (c / 100).toLocaleString("en-GH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "–");
 
 /** One row per annual activity (an output without activities still gets one row). */
@@ -43,7 +44,7 @@ export function templateRows(outputs, objectives, configured) {
   return { groups, grand, funds, grandTotal: Object.values(grand).reduce((s, v) => s + v, 0) };
 }
 
-const heading = (plan, stageLabel) => `${plan.organization} · Annual Work Plan FY ${plan.year} · ${stageLabel} · ${STATUS[plan.status]}${plan.status === "Verified" ? "" : " · DRAFT – NOT VERIFIED"}`;
+const heading = (plan, stageLabel) => `${plan.organization} · Annual Work Plan FY ${plan.year} · ${stageLabel} · ${STATUS[plan.status]}${isFinal(plan.status) ? ` · ${finalBasis(plan.status)}` : " · DRAFT – NOT FINALLY APPROVED"}`;
 
 export async function writeXlsx(res, { plan, stageLabel, outputs, objectives, funds: configured }) {
   const { groups, grand, grandTotal, funds } = templateRows(outputs, objectives, configured);

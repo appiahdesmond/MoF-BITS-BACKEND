@@ -1,5 +1,7 @@
 import * as svc from "../services/workPlan.service.js";
+import { finalBasis, isFinal } from "../utils/workPlanStatus.js";
 import { trackSubmission } from "../services/submissions.service.js";
+import { consolidatedWorkPlans } from "../services/workPlanConsolidation.service.js";
 
 const wrap = (fn) => async (req, res, next) => {
   try {
@@ -28,6 +30,7 @@ export const postDecision = wrap(async (req, res) => res.json(await svc.decideRe
 export const postRestore = wrap(async (req, res) => res.json(await svc.restoreRecord(req.user, id(req), req.body || {})));
 export const getCompare = wrap(async (req, res) => res.json(await svc.compareVersions(req.user, id(req), req.query)));
 export const postObservation = wrap(async (req, res) => res.json(await svc.addObservation(req.user, id(req), req.body || {})));
+export const getConsolidated = wrap(async (req, res) => res.json(await consolidatedWorkPlans(req.user, req.query)));
 export const getVerified = wrap(async (req, res) => res.json(await svc.verifiedRecords(req.user, req.query)));
 export const postStartReview = wrap(async (req, res) => res.json(await svc.startReview(req.user, id(req))));
 export const getTracker = wrap(async (req, res) => res.json(await trackSubmission(req.user, "workPlan", id(req))));
@@ -60,7 +63,7 @@ export const getReport = wrap(async (req, res) => {
 import { CEILING_KEYS, KEY_LABEL } from "../utils/ceilingKeys.js";
 
 const MONEY = "#,##0.00";
-const STATUS = { Draft: "Draft", PendingReview: "Pending Review", PendingApproval: "Pending Approval", SubmittedToPCMED: "Submitted to PCMED", UnderVerification: "Under Verification", Returned: "Returned for Revision", Verified: "Verified" };
+const STATUS = { Draft: "Draft", PendingReview: "Pending Review", UnderReview: "Under Review", PendingApproval: "Pending Approval", SubmittedToPCMED: "Submitted to PCMED", UnderVerification: "Under Verification", Returned: "Returned for Revision", Verified: "Verified", ReceivedByPCMED: "Received by PCMED", ResubmittedToPCMED: "Resubmitted to PCMED", PCMEDPendingReview: "Pending PCMED Review", PCMEDUnderReview: "Under PCMED Review", PendingUnitHeadDecision: "Pending Unit Head Decision", ReturnedForFurtherReview: "Returned for Further Review", PendingDirectorReview: "Pending Director Review", PendingFinalApproval: "Pending Final Approval", Approved: "Approved" };
 
 function flat(outputs, accounts) {
   const rows = [];
@@ -89,7 +92,7 @@ function sheet(wb, name, title, head, rows, moneyCols = []) {
 export const exportPlan = wrap(async (req, res) => {
   const st = await svc.planForExport(req.user, id(req));
   const p = st.plan;
-  const mark = p.status === "Verified" ? "VERIFIED" : "DRAFT / NOT VERIFIED";
+  const mark = isFinal(p.status) ? finalBasis(p.status).toUpperCase() : "DRAFT / NOT FINALLY APPROVED";
   const head = `${p.organization} · FY ${p.year} · ${p.stage === "Revised" ? "Revised" : "Initial"} Work Plan (revision ${p.revision}) · ${STATUS[p.status]} · ${mark} · GH₵ exact`;
   const acc = st.accounts;
   const line = (r) => [r.o.output, r.a.description, r.q ? `Q${r.q.quarter}` : "", r.q?.description ?? "", r.i ? r.i.description : r.q?.noCost ? "No additional cost" : "Not costed", r.acct ? `${r.acct.code} ${r.acct.description}` : "", r.acct?.economic_classification ?? "", r.i?.fundingSource ?? "", r.i?.unitOfMeasure ?? "", r.i?.quantity ?? null, r.i?.unitCost ?? null, r.i?.frequency ?? null, r.i ? r.i.amountCents / 100 : null];

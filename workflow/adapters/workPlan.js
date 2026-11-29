@@ -2,9 +2,12 @@
 // user's scope, the facts decision rules may test, and the record-level effects (validation,
 // submission versions, the review lock and snapshot, stamps and returns). Ported unchanged from
 // the module's earlier advancePlan/returnPlan/startReview so existing behaviour is preserved.
-import { WORK_PLAN_STATUSES, WorkPlanObservation, WorkPlanVersion } from "../../models/workPlan.model.js";
+import { WORK_PLAN_STATUSES, WorkPlanActivity, WorkPlanCostItem, WorkPlanObservation, WorkPlanOutput, WorkPlanQuarterActivity, WorkPlanVersion } from "../../models/workPlan.model.js";
 import { STATUS_LABEL, describe, loadPlanForUser } from "../../services/workPlan.service.js";
 import { registerAdapter } from "../engine.js";
+import { NaturalAccount } from "../../models/workPlan.model.js";
+import { compareTrees } from "../../utils/workPlanCompare.js";
+import { observationTargets } from "../observations.js";
 
 const fail = (message, statusCode = 400, extra = {}) => Object.assign(new Error(message), { statusCode, ...extra });
 const totalCents = (outputs) => outputs.reduce((s, o) => s + o.activities.reduce((s2, a) => s2 + a.quarters.reduce((s3, q) => s3 + q.items.reduce((s4, i) => s4 + i.amountCents, 0), 0), 0), 0);
@@ -102,6 +105,25 @@ registerAdapter({
   reference: (plan) => `WP-${plan.year}-${String(plan.id).padStart(4, "0")}`,
   label: (plan) => `${plan.organization} FY ${plan.year}${plan.stage === "Revised" ? " Revised" : ""}`,
   load: (user, id, transaction) => loadPlanForUser(user, id, transaction),
+  editPermission: "workPlan.edit",
+  /** The label of a record of this plan (null when it is not part of it). */
+  async recordLabel(plan, type, id, transaction) {
+    if (!id) return null;
+    if (type === "output") return (await WorkPlanOutput.findOne({ where: { id, work_plan_id: plan.id }, transaction }))?.output ?? null;
+    if (type === "activity") {
+      const a = await WorkPlanActivity.findByPk(id, { include: [{ model: WorkPlanOutput, as: "outputRecord", where: { work_plan_id: plan.id } }], transaction });
+      return a ? `${a.outputRecord.output} › ${a.description}` : null;
+    }
+    if (type === "quarter") {
+      const q = await WorkPlanQuarterActivity.findByPk(id, { include: [{ model: WorkPlanActivity, as: "activityRecord", include: [{ model: WorkPlanOutput, as: "outputRecord", where: { work_plan_id: plan.id } }] }], transaction });
+      return q?.activityRecord ? `${q.activityRecord.description} › Q${q.quarter}${q.description ? ` ${q.description}` : ""}` : null;
+    }
+    if (type === "item") {
+      const i = await WorkPlanCostItem.findByPk(id, { include: [{ model: WorkPlanQuarterActivity, as: "quarterActivity", include: [{ model: WorkPlanActivity, as: "activityRecord", include: [{ model: WorkPlanOutput, as: "outputRecord", where: { work_plan_id: plan.id } }] }] }], transaction });
+      return i?.quarterActivity?.activityRecord ? `${i.quarterActivity.activityRecord.description} › Q${i.quarterActivity.quarter} › ${i.description || "cost item"}` : null;
+    }
+    return null;
+  },
   async facts(plan, transaction) {
     return {
       planningStage: plan.stage,
@@ -117,6 +139,63 @@ registerAdapter({
   checkStale(plan, transition, opts) {
     if (transition.action === "submit" && opts.revision !== undefined && Number(opts.revision) !== plan.revision)
       throw fail("This work plan changed since you opened it. Reload and check it before submitting.", 409, { code: "stale", revision: plan.revision });
+  },
+  /**
+   * Original versus revised (spec §30): the records PCMED reviewed in the previous formal version
+   * (its review-lock snapshot) against the resubmitted records (the current lock snapshot, or the
+   * saved records until the DAD Reviewer locks them). Records are matched by their stable ids.
+   * Each change is classified (added, removed, amended, rescheduled, reclassified) with its
+   * financial effect, and flagged when no observation of this lifecycle refers to it.
+   */
+  async compareSubmissions(plan, instance) {
+    const rows = await WorkPlanVersion.findAll({ where: { work_plan_id: plan.id }, order: [["id", "ASC"]] });
+    const formal = rows.filter((v) => v.status === "PendingReview");
+    const lockOf = (i) => rows.find((l) => l.status === "UnderReview" && l.id > formal[i].id && (!formal[i + 1] || l.id < formal[i + 1].id));
+    const n = formal.length;
+    if (n < 2) return { available: false, reason: "This is the first formal submission; there is no earlier version to compare." };
+    const baseRow = lockOf(n - 2) ?? formal[n - 2];
+    const targetRow = lockOf(n - 1);
+    const target = targetRow ? targetRow.snapshot : (await describe(plan)).outputs;
+    const accounts = new Map((await NaturalAccount.findAll({ attributes: ["id", "code", "description", "economic_classification"] })).map((a) => [a.id, a]));
+    const cmp = compareTrees({ kind: "revised", outputs: baseRow.snapshot }, { kind: "revised", outputs: target }, { accounts });
+    const targets = await observationTargets(instance.id);
+    const linked = new Set(targets.filter((t) => t.target_type !== "plan").map((t) => `${t.target_type}:${t.target_id}`));
+    const shown = (f, v) => (v === null || v === undefined ? "—" : f === "naturalAccountId" ? (accounts.get(v) ? `${accounts.get(v).code} ${accounts.get(v).description}` : v) : v);
+    const changes = [];
+    const ids = (node) => [`${node.level}:${node.id ?? node.originId}`, ...node.children.flatMap(ids)];
+    const walk = (node, path, ancestors) => {
+      const name = node.targetLabel ?? node.baseLabel ?? "";
+      const here = [...ancestors, `${node.level}:${node.id ?? node.originId}`];
+      const own = node.type === "Added" || node.type === "Removed" || node.changes.length > 0 || (node.level === "item" && node.diffCents !== 0);
+      if (node.type !== "Retained" && own) {
+        const covered = here.some((k) => linked.has(k)) || ids(node).some((k) => linked.has(k));
+        const kinds = node.type === "Added" ? ["Added"] : node.type === "Removed" ? ["Removed"] : ["Amended", ...node.attrs.filter((a) => ["Rescheduled", "Reclassified"].includes(a) && node.changes.some((c) => (a === "Rescheduled" ? c.field === "quarter" : ["naturalAccountId", "fundingSource"].includes(c.field))))];
+        changes.push({
+          level: node.level,
+          path: [...path, name].join(" › "),
+          kinds,
+          fields: node.changes.map((c) => ({ name: c.name, from: shown(c.field, c.from), to: shown(c.field, c.to) })),
+          baseCents: node.baseCents,
+          targetCents: node.targetCents,
+          diffCents: node.diffCents,
+          coveredByObservation: covered,
+        });
+      }
+      if (node.type !== "Added" && node.type !== "Removed") node.children.forEach((c) => walk(c, [...path, name], here));
+    };
+    cmp.tree.forEach((n2) => walk(n2, [], []));
+    const count = (k) => changes.filter((c) => c.kinds.includes(k)).length;
+    return {
+      available: true,
+      base: { version: n - 1, kind: lockOf(n - 2) ? "reviewed (locked) records" : "as submitted", at: baseRow.created_at },
+      target: { version: n, kind: targetRow ? "resubmitted (locked) records" : "resubmitted records (not yet locked)", at: targetRow?.created_at ?? null },
+      baseCents: cmp.baseCents,
+      targetCents: cmp.targetCents,
+      diffCents: cmp.diffCents,
+      counts: { added: count("Added"), removed: count("Removed"), amended: count("Amended"), rescheduled: count("Rescheduled"), reclassified: count("Reclassified"), outsideObservations: changes.filter((c) => !c.coveredByObservation).length },
+      changes,
+      observationsLinked: targets.length,
+    };
   },
   effect: (name, ctx) => {
     const fn = EFFECTS[name];

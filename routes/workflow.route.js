@@ -4,6 +4,8 @@ import { requirePage } from "../utils/pageAccess.js";
 import { adapterFor, eligibleOfficers, perform, stateFor } from "../workflow/engine.js";
 import * as lifecycle from "../workflow/lifecycle.js";
 import { actionableCounts, reviewContext, submissionRegister } from "../workflow/register.js";
+import * as obs from "../workflow/observations.js";
+import { ReviewObservation } from "../models/workflowEngine.model.js";
 
 // Central Workflow Engine API.
 //   /api/workflow/:module/:id/...  execution on a record (state, eligible officers, actions)
@@ -26,6 +28,34 @@ execution.use(protectRoutes);
 // Central PCMED register (Review Workbench) and the user's actionable-task counts (sidebar).
 execution.get("/register", wrap(async (req, res) => res.json(await submissionRegister(req.user))));
 execution.get("/counts", wrap(async (req, res) => res.json(await actionableCounts(req.user))));
+// Structured review observations (scope, stage and role checks in workflow/observations.js).
+const observationPage = async (req, res, next) => {
+  const o = await ReviewObservation.findByPk(Number(req.params.oid), { attributes: ["module"] });
+  if (!o || !PAGE[o.module]) return res.status(404).json({ message: "Observation not found" });
+  return requirePage(PAGE[o.module])(req, res, next);
+};
+const oid = (req) => Number(req.params.oid);
+execution.put("/observations/:oid", observationPage, wrap(async (req, res) => res.json(await obs.amendObservation(req.user, oid(req), req.body || {}))));
+execution.post("/observations/:oid/decision", observationPage, wrap(async (req, res) => res.json(await obs.decideObservation(req.user, oid(req), req.body || {}))));
+execution.post("/observations/:oid/withdraw", observationPage, wrap(async (req, res) => res.json(await obs.withdrawObservation(req.user, oid(req), req.body || {}))));
+execution.post("/observations/:oid/response", observationPage, wrap(async (req, res) => res.json(await obs.respondToObservation(req.user, oid(req), req.body || {}))));
+execution.post("/observations/:oid/assessment", observationPage, wrap(async (req, res) => res.json(await obs.assessObservation(req.user, oid(req), req.body || {}))));
+execution.get("/:module/:id/observations", modulePage, wrap(async (req, res) => res.json(await obs.listObservations(req.user, req.params.module, Number(req.params.id)))));
+execution.post("/:module/:id/observations", modulePage, wrap(async (req, res) => res.json(await obs.raiseObservation(req.user, req.params.module, Number(req.params.id), req.body || {}))));
+// Original versus revised (PCMED and executives).
+execution.get(
+  "/:module/:id/comparison",
+  modulePage,
+  wrap(async (req, res) => {
+    const ctx = await reviewContext(req.user, req.params.module, Number(req.params.id)); // internal-access check
+    if (!ctx.received) return res.json({ available: false, reason: "This submission has not reached PCMED." });
+    const adapter = adapterFor(req.params.module);
+    const record = await adapter.load(req.user, Number(req.params.id));
+    const { WorkflowInstance } = await import("../models/workflowEngine.model.js");
+    const instance = await WorkflowInstance.findOne({ where: { module: req.params.module, record_id: record.id } });
+    res.json(adapter.compareSubmissions ? await adapter.compareSubmissions(record, instance) : { available: false, reason: "Comparison is not available for this module." });
+  }),
+);
 execution.get("/:module/:id/review", modulePage, wrap(async (req, res) => res.json(await reviewContext(req.user, req.params.module, Number(req.params.id)))));
 execution.get(
   "/:module/:id/state",

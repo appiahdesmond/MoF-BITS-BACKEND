@@ -13,6 +13,7 @@ router.get("/reference", c.getReference); // ?year= natural accounts, objectives
 router.get("/", c.getWorkPlan); // ?year=&organization=
 router.get("/awaiting-pcmed", c.getAwaitingPcmed); // for the PCMED Review Workbench
 router.get("/report", c.getReport); // ?year=&organization=&stage=current|initial&type=template|revisions&format=xlsx|pdf
+router.get("/consolidated", c.getConsolidated); // ?year=&stage=Initial|Revised&basis=official|provisional (PCMED, executives)
 router.get("/verified", c.getVerified); // ?year=&organization= verified records for downstream planning
 router.get("/:id/history", c.getHistory);
 router.get("/:id/compare", c.getCompare); // ?base=initial|version:<id>&target=current|version:<id>

@@ -20,6 +20,7 @@ import {
 import { compareTrees } from "../utils/workPlanCompare.js";
 import { COSTING_METHODS, FUNDING_SOURCES, itemCents, validateTree } from "../utils/workPlanCalc.js";
 import { perform as performWorkflow } from "../workflow/engine.js";
+import { AT_PCMED_STATUSES, FINAL_STATUSES, WITH_PCMED_STATUSES, finalBasis, isFinal } from "../utils/workPlanStatus.js";
 import { dadScope, inScope, seesAllDads } from "../utils/dataScope.js";
 import { logWorkflowEvent, workflowHistory } from "../utils/workflowLog.js";
 import { permissionsForRole } from "../utils/permissions.js";
@@ -31,7 +32,7 @@ import { CEILING_KEYS, KEY_LABEL, ceilingKey, centsRow } from "../utils/ceilingK
 const EDITABLE = new Set(["Draft", "Returned", "PendingReview"]);
 const WORKING = new Set(["Draft", "Returned"]); // a working copy not yet submitted
 // With PCMED (legacy verification route and the revised review route).
-const PCMED_STATUSES = ["SubmittedToPCMED", "UnderVerification", "ReceivedByPCMED", "ResubmittedToPCMED", "PCMEDPendingReview", "PCMEDUnderReview", "PendingUnitHeadDecision", "ReturnedForFurtherReview", "PendingDirectorReview", "PendingFinalApproval"];
+const PCMED_STATUSES = WITH_PCMED_STATUSES;
 const MAX_CENTS = 1e15;
 const fail = (message, statusCode = 400, extra = {}) => Object.assign(new Error(message), { statusCode, ...extra });
 const toCents = (v) => Math.round(Number(v || 0) * 100);
@@ -814,8 +815,7 @@ const REVIEW_STAGE = {
   PendingApproval: ["workPlan.approve"],
   SubmittedToPCMED: ["pcmed.review"],
   UnderVerification: ["pcmed.approve"],
-  PCMEDUnderReview: ["pcmed.review", "pcmed.decide"], // Review Officer, or the Unit Head reviewing personally
-  PendingUnitHeadDecision: ["pcmed.decide"],
+  // On the revised PCMED route observations are structured (workflow/observations.js).
 };
 
 /** A reviewer's observation on the plan or one of its records (reviewers never change the figures). */
@@ -831,13 +831,16 @@ export async function addObservation(user, id, { recordType = "plan", recordId, 
   return describe(plan);
 }
 
-/** Verified Work Plan records for the next planning modules (Results Framework, Budget Preparation). */
+/**
+ * Final Work Plan records for the next planning modules (Results Framework, Budget Preparation):
+ * approved by the Chief Director (revised route) or verified by PCMED (legacy route).
+ */
 export async function verifiedRecords(user, { year, organization: requested }) {
   const organization = resolveOrganization(user, requested);
   await assertScope(user, organization);
-  const plan = await WorkPlan.findOne({ where: { organization, year: Number(year), status: "Verified" }, order: [["stage", "DESC"]] });
+  const plan = await WorkPlan.findOne({ where: { organization, year: Number(year), status: FINAL_STATUSES }, order: [["stage", "DESC"]] });
   if (!plan) return { plan: null, outputs: [] };
-  return { plan: planDto(plan), outputs: await loadTree(plan.id) };
+  return { plan: { ...planDto(plan), basis: finalBasis(plan.status) }, outputs: await loadTree(plan.id) };
 }
 
 /** Data for the Annual Work Plan report (Reports › Planning › Work Plan). stage: "current" | "initial". */

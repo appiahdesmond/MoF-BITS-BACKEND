@@ -149,3 +149,68 @@ WorkflowInstance.belongsTo(WorkflowDefinitionVersion, { foreignKey: "definition_
 WorkflowInstance.hasMany(WorkflowTask, { foreignKey: "instance_id", as: "tasks" });
 WorkflowTask.belongsTo(WorkflowInstance, { foreignKey: "instance_id", as: "instance" });
 ReviewFinding.belongsTo(WorkflowInstance, { foreignKey: "instance_id", as: "instance" });
+
+export const OBSERVATION_STATUSES = ["Draft", "PendingAuthorisation", "Authorised", "Communicated", "Responded", "UnderAssessment", "Resolved", "Reopened", "Withdrawn", "Rejected"];
+
+/** A structured PCMED review observation (migration 20261201120000-review-observations.js). */
+export const ReviewObservation = sequelize.define(
+  "ReviewObservation",
+  {
+    id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
+    reference: { type: DataTypes.STRING(40), allowNull: false, unique: true },
+    instance_id: { type: DataTypes.INTEGER, allowNull: false },
+    module: { type: DataTypes.STRING(40), allowNull: false },
+    record_id: { type: DataTypes.INTEGER, allowNull: false },
+    submission_version: { type: DataTypes.INTEGER, allowNull: false },
+    target_type: { type: DataTypes.ENUM("plan", "output", "activity", "quarter", "item"), allowNull: false, defaultValue: "plan" },
+    target_id: DataTypes.INTEGER,
+    target_label: DataTypes.STRING(300),
+    field: DataTypes.STRING(100),
+    category: { type: DataTypes.ENUM("CorrectionRequired", "Advisory"), allowNull: false },
+    finding: { type: DataTypes.TEXT, allowNull: false },
+    corrective_action: DataTypes.TEXT,
+    evidence_reference: DataTypes.STRING(300),
+    status: { type: DataTypes.ENUM(...OBSERVATION_STATUSES), allowNull: false, defaultValue: "Draft" },
+    text_version: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1 },
+    raised_by: { type: DataTypes.STRING, allowNull: false },
+    raised_by_id: { type: DataTypes.INTEGER, allowNull: false },
+    raised_by_role: DataTypes.STRING(40),
+    authorised_by: DataTypes.STRING,
+    authorised_by_id: DataTypes.INTEGER,
+    authorised_at: DataTypes.DATE,
+    communicated_at: DataTypes.DATE,
+    communicated_by: DataTypes.STRING,
+    communicated_version: DataTypes.INTEGER,
+    response_type: DataTypes.ENUM("Amended", "Justified"),
+    response: DataTypes.TEXT,
+    response_evidence: DataTypes.STRING(300),
+    responded_by: DataTypes.STRING,
+    responded_by_id: DataTypes.INTEGER,
+    responded_at: DataTypes.DATE,
+    assessment: DataTypes.TEXT,
+    assessed_by: DataTypes.STRING,
+    assessed_by_id: DataTypes.INTEGER,
+    assessed_at: DataTypes.DATE,
+    closed_reason: DataTypes.TEXT,
+    closed_by: DataTypes.STRING,
+    closed_at: DataTypes.DATE,
+  },
+  { tableName: "review_observations", ...stamps },
+);
+
+/** Earlier wordings, responses, assessments and status changes of an observation (append-only). */
+export const ReviewObservationHistory = sequelize.define(
+  "ReviewObservationHistory",
+  {
+    id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
+    observation_id: { type: DataTypes.INTEGER, allowNull: false },
+    kind: { type: DataTypes.ENUM("text", "response", "assessment", "status"), allowNull: false },
+    payload: { type: DataTypes.JSON, allowNull: false },
+    reason: DataTypes.TEXT,
+    by: DataTypes.STRING,
+    by_id: DataTypes.INTEGER,
+    submission_version: DataTypes.INTEGER,
+  },
+  { tableName: "review_observation_history", timestamps: true, underscored: true, createdAt: "created_at", updatedAt: false },
+);
+ReviewObservation.hasMany(ReviewObservationHistory, { foreignKey: "observation_id", as: "history" });

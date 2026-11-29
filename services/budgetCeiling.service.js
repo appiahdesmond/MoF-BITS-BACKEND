@@ -27,6 +27,7 @@ import {
   WorkPlanQuarterActivity,
   WorkPlanVersion,
 } from "../models/workPlan.model.js";
+import { AT_PCMED_STATUSES, WITH_PCMED_STATUSES, finalBasis, isFinal } from "../utils/workPlanStatus.js";
 import { CEILING_KEYS, FUNDS, KEY_LABEL, ceilingKey, centsRow, toCents } from "../utils/ceilingKeys.js";
 import { permissionsForRole } from "../utils/permissions.js";
 import { logWorkflowEvent, workflowHistory } from "../utils/workflowLog.js";
@@ -47,8 +48,9 @@ export const STATUS_LABEL = {
   Returned: "Returned to PCMED",
   Approved: "Approved",
 };
-// Stages that reached PCMED: an Initial Work Plan at one of these feeds the requirements.
-const AT_PCMED = ["SubmittedToPCMED", "UnderVerification", "Verified"];
+// Stages that reached PCMED (either route): an Initial Work Plan at one of these feeds the
+// requirements; final ones (approved or verified) are marked as such, the rest as provisional.
+const AT_PCMED = AT_PCMED_STATUSES;
 
 async function can(user, permission) {
   return Boolean((await permissionsForRole(user.role))[permission]);
@@ -109,7 +111,7 @@ export async function liveRequirements(year) {
       continue;
     }
     const agg = aggregateTree(version.snapshot, accounts);
-    out[name] = { status: "submitted", planId: plan.id, planStatus: plan.status, versionId: version.id, submittedAt: version.created_at, submittedBy: version.created_by, ...agg };
+    out[name] = { status: "submitted", planId: plan.id, planStatus: plan.status, final: isFinal(plan.status), basis: finalBasis(plan.status) ?? "Provisional: not yet finally approved", versionId: version.id, submittedAt: version.created_at, submittedBy: version.created_by, ...agg };
   }
   return out;
 }
@@ -643,7 +645,7 @@ export async function monitoring(user, { year }) {
       approvedCents: sum(CEILING_KEYS.map((k) => amounts[k])),
       requirement: assessed ? req : null,
       requirementCents: assessed ? sum(CEILING_KEYS.map((k) => req.amounts[k])) + req.unclassified : null,
-      requirementState: !assessed ? "unavailable" : plan.status === "Verified" ? "verified" : ["SubmittedToPCMED", "UnderVerification"].includes(plan.status) ? "submitted" : "draft",
+      requirementState: !assessed ? "unavailable" : isFinal(plan.status) ? "verified" : WITH_PCMED_STATUSES.includes(plan.status) ? "submitted" : "draft",
       status,
       compliance: assessed ? compliance(amounts, req) : { state: "NotAssessed", exceeded: [] },
       plan: plan && { id: plan.id, status: plan.status, revision: plan.revision, submittedAt: plan.submitted_at, returnReason: plan.return_reason },
