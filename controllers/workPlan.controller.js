@@ -1,4 +1,5 @@
 import * as svc from "../services/workPlan.service.js";
+import { trackSubmission } from "../services/submissions.service.js";
 
 const wrap = (fn) => async (req, res, next) => {
   try {
@@ -27,6 +28,8 @@ export const postRestore = wrap(async (req, res) => res.json(await svc.restoreRe
 export const getCompare = wrap(async (req, res) => res.json(await svc.compareVersions(req.user, id(req), req.query)));
 export const postObservation = wrap(async (req, res) => res.json(await svc.addObservation(req.user, id(req), req.body || {})));
 export const getVerified = wrap(async (req, res) => res.json(await svc.verifiedRecords(req.user, req.query)));
+export const postStartReview = wrap(async (req, res) => res.json(await svc.startReview(req.user, id(req))));
+export const getTracker = wrap(async (req, res) => res.json(await trackSubmission(req.user, "workPlan", id(req))));
 export const getHistory = wrap(async (req, res) => res.json(await svc.planHistory(req.user, id(req))));
 
 // Central registers (System Management).
@@ -41,6 +44,18 @@ export const deleteRegister = (kind) =>
 
 /* ---------- reports ---------- */
 import ExcelJS from "exceljs";
+import { writePdf, writeXlsx } from "../utils/workPlanReport.js";
+
+/** Reports › Planning › Work Plan: the Annual Work Plan template (xlsx or pdf), or the revision schedules. */
+export const getReport = wrap(async (req, res) => {
+  const data = await svc.reportData(req.user, req.query);
+  if (req.query.type === "revisions") {
+    req.params.id = String(data.planId);
+    return exportPlan(req, res);
+  }
+  if (req.query.format === "pdf") return writePdf(res, data);
+  return writeXlsx(res, data);
+});
 import { CEILING_KEYS, KEY_LABEL } from "../utils/ceilingKeys.js";
 
 const MONEY = "#,##0.00";

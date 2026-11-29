@@ -5,7 +5,7 @@ import { WorkflowEvent } from "../models/workflow.model.js";
  * Record a workflow step. Never throws: the step itself has already been saved,
  * so a logging failure is reported rather than undoing the user's action.
  */
-export async function logWorkflowEvent({ entityType, record, action, from, to, comment, user }) {
+export async function logWorkflowEvent({ entityType, record, action, from, to, comment, user, details, transaction }) {
   try {
     await WorkflowEvent.create({
       entity_type: entityType,
@@ -18,7 +18,8 @@ export async function logWorkflowEvent({ entityType, record, action, from, to, c
       actor_id: user?.id ?? null,
       actor_name: user?.name ?? null,
       actor_role: user?.role ?? null,
-    });
+      details: details ?? null,
+    }, transaction ? { transaction } : undefined);
   } catch (error) {
     console.error(`Failed to log ${action} on ${entityType} ${record?.id}:`, error);
   }
@@ -38,6 +39,7 @@ export async function workflowHistory(entityType, entityId) {
     comment: r.comment,
     actor: r.actor_name,
     actorRole: r.actor_role,
+    details: r.details ?? null,
     at: r.createdAt,
   }));
 }

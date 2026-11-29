@@ -17,6 +17,8 @@ export const WorkflowEvent = sequelize.define(
     actor_id: { type: DataTypes.INTEGER, allowNull: true },
     actor_name: { type: DataTypes.STRING, allowNull: true },
     actor_role: { type: DataTypes.STRING(20), allowNull: true },
+    // Structured audit detail: version, affected records, original and amended values.
+    details: { type: DataTypes.JSON, allowNull: true },
   },
   { tableName: "workflow_events", timestamps: true, underscored: true },
 );

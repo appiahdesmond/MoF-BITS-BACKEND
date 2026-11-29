@@ -598,7 +598,7 @@ export async function acknowledge(user, dadCeilingId) {
 export function revisionStatus(plan) {
   if (!plan) return "NotStarted";
   if (plan.status === "Draft") return plan.revision > (plan.activated_revision ?? 0) ? "InProgress" : "NotStarted";
-  return { PendingReview: "PendingInternalReview", PendingApproval: "PendingInternalApproval", SubmittedToPCMED: "Submitted", UnderVerification: "UnderReview", Returned: "Returned", Verified: "Verified" }[plan.status];
+  return { PendingReview: "PendingInternalReview", UnderReview: "PendingInternalReview", PendingApproval: "PendingInternalApproval", SubmittedToPCMED: "Submitted", UnderVerification: "UnderReview", Returned: "Returned", Verified: "Verified" }[plan.status];
 }
 
 /** Revised requirement of a plan by ceiling key, from its live costing records. */

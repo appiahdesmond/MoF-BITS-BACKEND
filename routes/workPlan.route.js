@@ -12,6 +12,7 @@ router.use(protectRoutes, requirePage("workPlan"));
 router.get("/reference", c.getReference); // ?year= natural accounts, objectives, funding sources, costing methods
 router.get("/", c.getWorkPlan); // ?year=&organization=
 router.get("/awaiting-pcmed", c.getAwaitingPcmed); // for the PCMED Review Workbench
+router.get("/report", c.getReport); // ?year=&organization=&stage=current|initial&type=template|revisions&format=xlsx|pdf
 router.get("/verified", c.getVerified); // ?year=&organization= verified records for downstream planning
 router.get("/:id/history", c.getHistory);
 router.get("/:id/compare", c.getCompare); // ?base=initial|version:<id>&target=current|version:<id>
@@ -26,6 +27,8 @@ router.put("/:id/activities", requirePermission("workPlan.edit"), c.putActivity)
 router.delete("/:id/activities/:activityId", requirePermission("workPlan.edit"), c.removeActivity);
 router.patch("/:id/cost-items/:itemId", requirePermission("workPlan.edit"), c.patchCostItem);
 router.post("/:id/submit", requirePermission("workPlan.submit"), c.postStep("submit"));
+router.post("/:id/start-review", requirePermission("workPlan.review"), c.postStartReview); // the Reviewer opens the submission (locks it)
+router.get("/:id/tracker", c.getTracker);
 router.post("/:id/recommend", requirePermission("workPlan.review"), c.postStep("recommend"));
 router.post("/:id/approve", requirePermission("workPlan.approve"), c.postStep("approve"));
 router.post("/:id/start-verification", requirePermission("pcmed.review"), c.postStep("startVerification"));

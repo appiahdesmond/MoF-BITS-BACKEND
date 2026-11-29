@@ -4,7 +4,7 @@ import sequelize from "../config/database.js";
 
 const stamps = { timestamps: true, underscored: true, createdAt: "created_at", updatedAt: "updated_at" };
 const who = { created_by: DataTypes.STRING, updated_by: DataTypes.STRING };
-export const WORK_PLAN_STATUSES = ["Draft", "PendingReview", "PendingApproval", "SubmittedToPCMED", "UnderVerification", "Returned", "Verified"];
+export const WORK_PLAN_STATUSES = ["Draft", "PendingReview", "UnderReview", "PendingApproval", "SubmittedToPCMED", "UnderVerification", "Returned", "Verified"];
 
 /** Chart of Accounts: natural accounts (System Management › Financial Configuration). */
 export const NaturalAccount = sequelize.define(
@@ -58,6 +58,9 @@ export const WorkPlan = sequelize.define(
     reviewed_by: DataTypes.STRING,
     reviewed_by_id: DataTypes.INTEGER,
     review_started_at: DataTypes.DATE,
+    dad_review_started_at: DataTypes.DATE, // DAD Reviewer opened the submission (locks it)
+    dad_review_started_by: DataTypes.STRING,
+    dad_review_started_by_id: DataTypes.INTEGER,
     ...step("approved"),
     approval_comment: DataTypes.TEXT,
     returned_by: DataTypes.STRING,
