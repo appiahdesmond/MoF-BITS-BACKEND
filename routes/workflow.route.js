@@ -35,6 +35,7 @@ const observationPage = async (req, res, next) => {
   return requirePage(PAGE[o.module])(req, res, next);
 };
 const oid = (req) => Number(req.params.oid);
+execution.delete("/observations/:oid", observationPage, wrap(async (req, res) => res.json(await obs.deleteDraft(req.user, oid(req)))));
 execution.put("/observations/:oid", observationPage, wrap(async (req, res) => res.json(await obs.amendObservation(req.user, oid(req), req.body || {}))));
 execution.post("/observations/:oid/decision", observationPage, wrap(async (req, res) => res.json(await obs.decideObservation(req.user, oid(req), req.body || {}))));
 execution.post("/observations/:oid/withdraw", observationPage, wrap(async (req, res) => res.json(await obs.withdrawObservation(req.user, oid(req), req.body || {}))));

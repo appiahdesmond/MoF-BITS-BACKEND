@@ -5,7 +5,7 @@
 import { WORK_PLAN_STATUSES, WorkPlanActivity, WorkPlanCostItem, WorkPlanObservation, WorkPlanOutput, WorkPlanQuarterActivity, WorkPlanVersion } from "../../models/workPlan.model.js";
 import { STATUS_LABEL, describe, loadPlanForUser } from "../../services/workPlan.service.js";
 import { registerAdapter } from "../engine.js";
-import { NaturalAccount } from "../../models/workPlan.model.js";
+import { NaturalAccount, StrategicObjective } from "../../models/workPlan.model.js";
 import { compareTrees } from "../../utils/workPlanCompare.js";
 import { observationTargets } from "../observations.js";
 
@@ -106,6 +106,33 @@ registerAdapter({
   label: (plan) => `${plan.organization} FY ${plan.year}${plan.stage === "Revised" ? " Revised" : ""}`,
   load: (user, id, transaction) => loadPlanForUser(user, id, transaction),
   editPermission: "workPlan.edit",
+  /** Fields a cell-level observation may refer to, by record type (stable keys → labels). */
+  observableFields: {
+    output: { objective: "Adopted Objective", output: "Main Output", meansOfVerification: "Means of Verification" },
+    activity: { description: "Annual Activity" },
+    quarter: { description: "Quarterly Activity" },
+    item: { description: "Cost Item", naturalAccountId: "Natural Account", fundingSource: "Funding Source", unitOfMeasure: "Unit of Measure", quantity: "Quantity", unitCost: "Unit Cost", frequency: "Frequency", amount: "Cost" },
+  },
+  /** The value of a field as submitted (display text), for the observation's record. */
+  async fieldValue(plan, type, id, key, transaction) {
+    if (type === "output") {
+      const o = await WorkPlanOutput.findOne({ where: { id, work_plan_id: plan.id }, include: [{ model: StrategicObjective, as: "objective" }], transaction });
+      if (!o) return null;
+      return key === "objective" ? (o.objective ? `${o.objective.code} · ${o.objective.objective}` : null) : key === "output" ? o.output : o.means_of_verification;
+    }
+    if (type === "activity") return (await WorkPlanActivity.findByPk(id, { transaction }))?.description ?? null;
+    if (type === "quarter") {
+      const q = await WorkPlanQuarterActivity.findByPk(id, { transaction });
+      return q ? `Q${q.quarter} · ${q.description ?? ""}` : null;
+    }
+    if (type === "item") {
+      const i = await WorkPlanCostItem.findByPk(id, { include: [{ model: NaturalAccount, as: "naturalAccount" }], transaction });
+      if (!i) return null;
+      const v = { description: i.description, naturalAccountId: i.naturalAccount ? `${i.naturalAccount.code} · ${i.naturalAccount.description}` : null, fundingSource: i.funding_source, unitOfMeasure: i.unit_of_measure, quantity: i.quantity, unitCost: i.unit_cost, frequency: i.frequency, amount: i.amount }[key];
+      return v === null || v === undefined ? null : String(v);
+    }
+    return null;
+  },
   /** The label of a record of this plan (null when it is not part of it). */
   async recordLabel(plan, type, id, transaction) {
     if (!id) return null;

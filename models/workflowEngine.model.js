@@ -166,6 +166,8 @@ export const ReviewObservation = sequelize.define(
     target_id: DataTypes.INTEGER,
     target_label: DataTypes.STRING(300),
     field: DataTypes.STRING(100),
+    field_key: DataTypes.STRING(60), // stable field identifier (cell-level observations)
+    submitted_value: DataTypes.TEXT, // the value submitted when the observation was raised
     category: { type: DataTypes.ENUM("CorrectionRequired", "Advisory"), allowNull: false },
     finding: { type: DataTypes.TEXT, allowNull: false },
     corrective_action: DataTypes.TEXT,

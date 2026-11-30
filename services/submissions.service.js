@@ -180,7 +180,7 @@ const closedYear = (year) => year < currentYear();
 // PCMED-internal steps: DAD officers see that they happened, not their remarks or findings.
 const INTERNAL_FOR_DADS = new Set(["startVerification", "assign", "reassign", "commence", "reviewPersonally", "submitFindings", "furtherReview", "personalReviewCompleted", "returnToUnitHead", "returnToDirector"]);
 // PCMED observation steps DAD officers do not see at all (drafts, proposals and internal decisions).
-const HIDDEN_FOR_DADS = new Set(["observationRaised", "observationAmended", "observationAuthorised", "observationRejected"]);
+const HIDDEN_FOR_DADS = new Set(["observationRaised", "observationAmended", "observationAuthorised", "observationRejected", "observationDeleted"]);
 const PCMED_PERMISSIONS = ["pcmed.review", "pcmed.approve", "pcmed.assign", "pcmed.decide", "pcmed.endorse", "pcmed.finalApprove"];
 
 /* ---------- access ---------- */

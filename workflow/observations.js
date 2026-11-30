@@ -112,6 +112,8 @@ const dto = (o, internal) => ({
   targetId: o.target_id,
   targetLabel: o.target_label,
   field: o.field,
+  fieldKey: o.field_key,
+  submittedValue: o.submitted_value,
   category: o.category,
   finding: o.finding,
   correctiveAction: o.corrective_action,
@@ -166,11 +168,20 @@ export async function listObservations(user, module, recordId) {
 /** The affected record must belong to this submission; its label is taken from the record. */
 async function target(adapter, record, body, transaction) {
   const type = body.targetType ?? "plan";
-  if (type === "plan") return { target_type: "plan", target_id: null, target_label: adapter.label(record) };
+  if (type === "plan") return { target_type: "plan", target_id: null, target_label: adapter.label(record), field_key: null, submitted_value: null };
   if (!adapter.recordLabel) throw fail("Records of this module cannot be referenced", 400);
   const label = await adapter.recordLabel(record, type, Number(body.targetId), transaction);
   if (!label) throw fail("The affected record is not part of this submission", 400);
-  return { target_type: type, target_id: Number(body.targetId), target_label: label.slice(0, 300) };
+  const out = { target_type: type, target_id: Number(body.targetId), target_label: label.slice(0, 300), field_key: null, submitted_value: null };
+  // Cell-level: a known field of that record; its label and the submitted value come from the record.
+  if (body.fieldKey) {
+    const f = adapter.observableFields?.[type]?.[body.fieldKey];
+    if (!f) throw fail("That field cannot carry an observation", 400);
+    out.field_key = body.fieldKey;
+    out.field = f;
+    out.submitted_value = (await adapter.fieldValue(record, type, Number(body.targetId), body.fieldKey, transaction))?.slice(0, 4000) ?? null;
+  }
+  return out;
 }
 
 function fields(body, { partial = false } = {}) {
@@ -183,8 +194,10 @@ function fields(body, { partial = false } = {}) {
     out.finding = text(body.finding, 4000, "The review finding");
     if (!out.finding) throw fail("Describe the review finding");
   }
-  if (!partial || body.correctiveAction !== undefined) out.corrective_action = text(body.correctiveAction, 4000, "The corrective action") || null;
-  if (out.category === "CorrectionRequired" && !partial && !out.corrective_action) throw fail("State the corrective action required");
+  if (!partial || body.correctiveAction !== undefined) {
+    out.corrective_action = text(body.correctiveAction, 4000, "The required action") || null;
+    if (!out.corrective_action) throw fail("State the required action");
+  }
   if (!partial || body.field !== undefined) out.field = text(body.field, 100, "The field") || null;
   if (!partial || body.evidenceReference !== undefined) out.evidence_reference = text(body.evidenceReference, 300, "The evidence reference") || null;
   return out;
@@ -333,3 +346,17 @@ export async function observationTargets(instanceId) {
 }
 
 export const OBSERVATION_STATES = { OPEN, CLOSED };
+
+/** Remove a draft observation (its author, before it is proposed to the Unit Head). Audited. */
+export async function deleteDraft(user, id) {
+  let o;
+  await sequelize.transaction(async (transaction) => {
+    const ctx = await loadObservation(user, id, transaction);
+    o = ctx.o;
+    if (o.status !== "Draft" || o.raised_by_id !== user.id || !ctx.can.raise) throw fail("Only the author can remove a draft observation", 403);
+    await event(o, "observationDeleted", user, o.finding, { target: o.target_label, field: o.field }, transaction);
+    await ReviewObservationHistory.destroy({ where: { observation_id: o.id }, transaction });
+    await o.destroy({ transaction });
+  });
+  return listObservations(user, o.module, o.record_id);
+}
