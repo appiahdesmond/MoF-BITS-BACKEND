@@ -216,6 +216,10 @@ export async function reviewContext(user, module, id) {
     reviewCommencedBy: commenced?.actor_name ?? null,
     assignments: tasks.filter((t) => TECHNICAL.includes(t.stage) && t.assignee_id && t.assigned_at).filter((t, i, a) => i === 0 || a[i - 1].assignee_id !== t.assignee_id || a[i - 1].assigned_at?.getTime() !== t.assigned_at?.getTime()).map((t) => ({ officer: t.assignee_name, assignedBy: t.assigned_by, assignedAt: t.assigned_at, instructions: t.instructions, dueAt: t.due_at, version: t.submission_version })),
     findings: findings.map((f) => ({ id: f.id, version: f.submission_version, officer: f.officer, recommendation: f.recommendation, summary: f.summary, checklist: f.checklist, remarks: f.remarks, at: f.created_at, decision: f.decision, decidedBy: f.decided_by, decidedAt: f.decided_at, overrideReason: f.override_reason })),
+    personalReview: (() => {
+      const e = [...events].reverse().find((x) => x.action === "personalReviewCompleted");
+      return e ? { by: e.actor_name, at: e.createdAt, version: e.submission_version, summary: e.comment, checklist: e.details?.checklist ?? null, remarks: e.details?.remarks ?? null } : null;
+    })(),
     decisions: events.filter((e) => DECISIONS.includes(e.action)).map((e) => ({ id: e.id, action: e.action, by: e.actor_name, role: ROLE_NAME[e.actor_role] ?? e.actor_role, at: e.createdAt, comment: e.comment, version: e.submission_version, override: e.details?.decision?.override ?? null })),
   };
 }

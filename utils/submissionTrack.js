@@ -26,7 +26,7 @@ export const ROLE_NAME = {
  */
 export async function officerDirectory() {
   const [users, assignments] = await Promise.all([
-    User.findAll({ attributes: ["id", "name", "role", "organization", "data_scope", "status"] }),
+    User.findAll({ attributes: ["id", "name", "username", "role", "organization", "data_scope", "status"] }),
     UserDadAssignment.findAll({ attributes: ["user_id", "organization"] }),
   ]);
   const assigned = new Map();
@@ -47,7 +47,7 @@ export async function officerDirectory() {
     eligible(permission, organization, exclude = []) {
       return users
         .filter((u) => u.status === "active" && u.role !== "admin" && perms[u.role]?.[permission] && covers(u, organization) && !exclude.includes(u.id))
-        .map((u) => ({ id: u.id, name: u.name, role: ROLE_NAME[u.role] ?? u.role }));
+        .map((u) => ({ id: u.id, name: u.name, username: u.username, role: ROLE_NAME[u.role] ?? u.role }));
     },
     /** Names of the roles (other than administrator) that hold a permission. */
     rolesWith(permission) {

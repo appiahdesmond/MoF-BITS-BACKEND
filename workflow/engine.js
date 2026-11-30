@@ -370,7 +370,11 @@ async function engineEffects(ctx, task, facts) {
     ctx.details.decision = { findingsId: f.id, recommendation: f.recommendation, decision: t.action, override: !agrees && ["approveForward", "approveReturn"].includes(t.action) ? override : null };
   }
   if (fx.has("recordPersonalReview")) {
-    ctx.extraEvents.push({ action: "personalReviewCompleted", comment: String(input.summary ?? "").trim() || "Technical review completed by the Unit Head", details: { reviewMode: "personal", openObservations: facts.openCorrectionObservations } });
+    // The Unit Head's own review: checklist and remarks recorded with the decision (approval needs every check passed).
+    if (input.checklist !== undefined && (typeof input.checklist !== "object" || Array.isArray(input.checklist) || input.checklist === null)) throw fail("Invalid review checklist", 400);
+    if (t.action === "approveForward" && Object.values(input.checklist ?? {}).some((v) => v !== true)) throw fail("Complete every review check before approving the review", 400, { code: "checklist" });
+    const remarks = String(input.remarks ?? "").trim().slice(0, 4000) || null;
+    ctx.extraEvents.push({ action: "personalReviewCompleted", comment: String(input.summary ?? "").trim() || remarks || "Technical review completed by the Unit Head", details: { reviewMode: "personal", openObservations: facts.openCorrectionObservations, checklist: input.checklist ?? null, remarks } });
   }
   return assignee;
 }
